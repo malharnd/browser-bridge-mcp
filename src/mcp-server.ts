@@ -22,6 +22,8 @@ import { matchProfile } from './chrome-profiles/match';
 import type { ProfileMatch } from './chrome-profiles/match';
 import { encodeProfileHeader, PROFILE_HEADER } from './chrome-profiles/header';
 import { enableProfiles, helpText, invocation, parseCli, profilesText } from './cli';
+import { describeImage, type ImageInfo } from './capture';
+import { CONSOLE_GROUPS, CONSOLE_LEVELS } from './log-filters';
 import { toolAnnotations } from './tool-labels';
 
 // Replaced at build time by esbuild's `define` (see esbuild.js). Keeps
@@ -325,12 +327,12 @@ async function httpRequest(urlPath: string, method: string, body?: string): Prom
 
 const BACKEND_NAMES: Record<Resolution['backend'], string> = { vscode: 'VS Code', standalone: 'standalone', 'chrome-profile': 'Chrome profile' };
 
-async function bridgeFetch(urlPath: string, init?: { method?: string; body?: string }): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+async function bridgeFetch(urlPath: string, init?: { method?: string; body?: string }): Promise<{ ok: boolean; data?: unknown; error?: string; image?: ImageInfo }> {
 	// Before the request, which pins the session when it is the first to succeed.
 	const stuckTo = pinned;
 	try {
 		const text = await httpRequest(urlPath, init?.method ?? 'GET', init?.body);
-		const parsed = JSON.parse(text) as { ok: boolean; data?: unknown; error?: string; notice?: unknown };
+		const parsed = JSON.parse(text) as { ok: boolean; data?: unknown; error?: string; image?: ImageInfo; notice?: unknown };
 		if (typeof parsed.notice === 'string' && parsed.notice) pendingNotices.push(parsed.notice);
 		return parsed;
 	} catch (err) {
@@ -364,9 +366,12 @@ async function bridgePost(urlPath: string, body: Record<string, unknown>) {
  */
 const pendingNotices: string[] = [];
 
+/** A note is a content block of its own, but some clients join the blocks: a blank line keeps it apart from the JSON after it. */
+const asNote = (text: string) => `${text}\n\n`;
+
 function withPendingNotices<R extends { content: unknown[] }>(result: R): R {
 	if (pendingNotices.length === 0) return result;
-	const notes = pendingNotices.splice(0).map(text => ({ type: 'text' as const, text: `Bridge note: ${text}` }));
+	const notes = pendingNotices.splice(0).map(text => ({ type: 'text' as const, text: asNote(`Bridge note: ${text}`) }));
 	return { ...result, content: [...notes, ...result.content] };
 }
 
@@ -390,7 +395,7 @@ function toMcpResult(result: { ok: boolean; data?: unknown; error?: string }) {
 	const text = typeof result.data === 'string'
 		? result.data
 		: result.data === undefined ? 'undefined' : JSON.stringify(result.data, null, 2);
-	return { content: [...(note ? [{ type: 'text' as const, text: note }] : []), { type: 'text' as const, text }] };
+	return { content: [...(note ? [{ type: 'text' as const, text: asNote(note) }] : []), { type: 'text' as const, text }] };
 }
 
 interface McpToolResult {
@@ -412,7 +417,7 @@ function withBridgeNote(result: McpToolResult): McpToolResult {
 	if (result.isError) return result;
 	const notes = [foreignWindowNote(lastResolution), standaloneNote(lastResolution)].filter(note => note !== null);
 	if (notes.length === 0) return result;
-	return { ...result, content: [...notes.map(text => ({ type: 'text' as const, text })), ...result.content] };
+	return { ...result, content: [...notes.map(text => ({ type: 'text' as const, text: asNote(text) })), ...result.content] };
 }
 
 /** How long a tool call waits for the MCP client to list its roots. */
@@ -493,10 +498,10 @@ Each session running this MCP server (one per Claude Code conversation) has its 
 
 Pick the cheapest tool for the job:
 - \`browser_eval\` with a small JS expression is the fastest way to read specific data (title, element text, form state, URL, computed values). Prefer this over dumping the whole DOM.
-- \`browser_snapshot\` returns the accessibility tree — good for understanding page structure before clicking or typing.
+- \`browser_snapshot\` returns the accessibility tree — good for understanding page structure before clicking or typing. Pass a node\'s \`nodeId\` to \`browser_click\`, \`browser_type\` and the others to act on it.
 - \`browser_dom\` returns the full outer HTML. Heavy; use only when you truly need the complete markup.
-- \`browser_screenshot\` captures the page visually. Use only when visual verification actually matters — text-based tools are usually sufficient and much faster.
-- \`browser_console\` and \`browser_network\` are already buffered; pass \`tabId\` to filter to one tab. Each entry is timestamped and tagged with a \`target\` field when it originates from a web worker or iframe session.
+- \`browser_screenshot\` captures the page visually. Use only when visual verification actually matters — text-based tools are usually sufficient and much faster. A position in its image is the \`x\` and \`y\` for a click; after such a click, check \`text\` in the result, which says what it landed on.
+- \`browser_console\` and \`browser_network\` are already buffered; pass \`tabId\` to filter to one tab, \`failed: true\` for the requests that went wrong, \`level: "error"\` for errors only. Each entry is timestamped and tagged with a \`target\` field when it originates from a web worker or iframe session.
 
 A frame from another site (a cross-origin iframe) is out of reach of selectors and \`browser_eval\`, but real input reaches it: \`browser_click\` and \`browser_hover\` with \`x\` and \`y\` (from a screenshot), \`browser_type\` with no selector after clicking a field, \`browser_press_key\`, and \`browser_scroll\` with \`x\` and \`y\`. \`browser_console\` and \`browser_network\` include the frame\'s entries.
 
@@ -555,16 +560,17 @@ server.tool(
 // Click
 server.tool(
 	'browser_click',
-	'Click an element by CSS selector, using real mouse input by default (Input.dispatchMouseEvent: move, press, release) — this actually triggers pointer capture, popover light-dismiss, and other pointer-event-driven behavior that a scripted el.click() skips. Scrolls the element into view first. Returns { clicked, x, y, method, covered }; `covered: true` means another element was on top of the click point (a real click still hits it, same as a user\'s would). Pass `script: true` to fall back to the old el.click() behavior — an escape hatch for a zero-size element or one you deliberately want to click through an overlay. Under browser_emulate `mobile: true` the click is a touch tap instead (`method: "touch"`), and `button: "right"` is refused. In VS Code\'s integrated browser a touch on a background tab first brings it to the front (`broughtToFront: true`). Chrome also snaps a touch to a nearby control or text field; when that moves it off the element you named, the result has `landedOn` and a `warning`.',
+	'Click an element by CSS selector or by its nodeId from browser_snapshot, using real mouse input by default (Input.dispatchMouseEvent: move, press, release) — this actually triggers pointer capture, popover light-dismiss, and other pointer-event-driven behavior that a scripted el.click() skips. Scrolls the element into view first. Returns { clicked, x, y, method, covered, at, inside?, text? }: `at` is the element the click landed on, `inside` the control around it, and `text` what that control says, so check them after a click by x and y. `covered: true` means another element was on top of the click point (a real click still hits it, same as a user\'s would). Pass `script: true` to fall back to the old el.click() behavior — an escape hatch for a zero-size element or one you deliberately want to click through an overlay. Under browser_emulate `mobile: true` the click is a touch tap instead (`method: "touch"`), and `button: "right"` is refused. In VS Code\'s integrated browser a touch on a background tab first brings it to the front (`broughtToFront: true`). Chrome also snaps a touch to a nearby control or text field; when that moves it off the element you named, the result has `landedOn` and a `warning`.',
 	{
-		selector: z.string().optional().describe('CSS selector of the element to click. Pass this, or x and y.'),
-		x: z.number().optional().describe('Click at this point instead of an element: x in CSS px from the left of the viewport. Use x and y for a spot inside a frame from another site (a cross-origin iframe), which selectors cannot reach: real input lands on whatever is on screen there. Take x and y from a screenshot (CSS px from the top-left of the viewport).'),
+		selector: z.string().optional().describe('CSS selector of the element to click. Pass this, nodeId, or x and y.'),
+		nodeId: z.union([z.string(), z.number()]).optional().describe('Click an element by the nodeId browser_snapshot gave it, instead of a selector: for one with no unique selector, or inside a shadow root. Good until the page loads another document.'),
+		x: z.number().optional().describe('Click at this point instead of an element: x in CSS px from the left of the viewport. Use x and y for a spot inside a frame from another site (a cross-origin iframe), which selectors cannot reach: real input lands on whatever is on screen there. Take x and y from a browser_screenshot: a position in its image is x and y.'),
 		y: z.number().optional().describe('With x: y in CSS px from the top of the viewport.'),
-		script: z.boolean().optional().describe('Click via el.click() in JS instead of real mouse input. Use when the element has no on-screen layout box. Needs a selector.'),
+		script: z.boolean().optional().describe('Click via el.click() in JS instead of real mouse input. Use when the element has no on-screen layout box. Needs a selector or a nodeId.'),
 		button: z.enum(['left', 'right']).optional().describe('Mouse button for real mouse input. Default left. Use right to open a context menu. Cannot be combined with script.'),
 		tabId: z.string().optional().describe(tabIdDescription),
 	},
-	async ({ selector, x, y, script, button, tabId }) => toMcpResult(await bridgePost('/click', { selector, x, y, script, button, tabId })),
+	async ({ selector, nodeId, x, y, script, button, tabId }) => toMcpResult(await bridgePost('/click', { selector, nodeId, x, y, script, button, tabId })),
 );
 
 // Hover
@@ -572,12 +578,13 @@ server.tool(
 	'browser_hover',
 	'Move the mouse onto an element or a point without pressing a button, so hover styles, tooltips and hover menus show (take a screenshot after). The pointer stays there until the next mouse action. Unlike browser_drag, nothing is pressed, so no text gets selected. Under browser_emulate mobile:true there is no hover (touch input), and the call says so.',
 	{
-		selector: z.string().optional().describe('CSS selector of the element to hover (scrolled into view first). Pass this, or x and y.'),
-		x: z.number().optional().describe('Hover at this point instead: x in CSS px from the left of the viewport. Use x and y for a spot inside a frame from another site (a cross-origin iframe), which selectors cannot reach: real input lands on whatever is on screen there. Take x and y from a screenshot (CSS px from the top-left of the viewport).'),
+		selector: z.string().optional().describe('CSS selector of the element to hover (scrolled into view first). Pass this, nodeId, or x and y.'),
+		nodeId: z.union([z.string(), z.number()]).optional().describe('Hover an element by the nodeId browser_snapshot gave it, instead of a selector: for one with no unique selector, or inside a shadow root. Good until the page loads another document.'),
+		x: z.number().optional().describe('Hover at this point instead: x in CSS px from the left of the viewport. Use x and y for a spot inside a frame from another site (a cross-origin iframe), which selectors cannot reach: real input lands on whatever is on screen there. Take x and y from a browser_screenshot: a position in its image is x and y.'),
 		y: z.number().optional().describe('With x: y in CSS px from the top of the viewport.'),
 		tabId: z.string().optional().describe(tabIdDescription),
 	},
-	async ({ selector, x, y, tabId }) => toMcpResult(await bridgePost('/hover', { selector, x, y, tabId })),
+	async ({ selector, nodeId, x, y, tabId }) => toMcpResult(await bridgePost('/hover', { selector, nodeId, x, y, tabId })),
 );
 
 // Drag
@@ -585,8 +592,8 @@ server.tool(
 	'browser_drag',
 	'Drag from one point/element to another using real mouse input: press at `from`, move through interpolated intermediate points with the button held, release at `to`. Because the button is genuinely held down across every move, this drives pointer-capture-based drag interactions (sliders, sortable lists, resize handles) that scripted events cannot. Under browser_emulate `mobile: true` it drags with touch input instead (`method: "touch"`); as on a phone, a touch drag on an element without `touch-action: none` may scroll the page instead. A touch drag that Chrome snapped onto another element (than the `from` selector, or than the element at the `from` point) reports `landedOn` and a `warning`. Returns { dragged, from: {x,y}, to: {x,y}, steps }.',
 	{
-		from: z.union([z.string(), z.object({ x: z.number(), y: z.number() })]).describe('Drag start: a CSS selector (resolves to its centre, scrolled into view first) or {x, y} in CSS px viewport coordinates.'),
-		to: z.union([z.string(), z.object({ x: z.number(), y: z.number() })]).describe('Drag end: a CSS selector (resolves to its centre) or {x, y} in CSS px viewport coordinates.'),
+		from: z.union([z.string(), z.object({ x: z.number(), y: z.number() }), z.object({ nodeId: z.union([z.string(), z.number()]) })]).describe('Drag start: a CSS selector (resolves to its centre, scrolled into view first), {nodeId} from browser_snapshot, or {x, y} in CSS px viewport coordinates.'),
+		to: z.union([z.string(), z.object({ x: z.number(), y: z.number() }), z.object({ nodeId: z.union([z.string(), z.number()]) })]).describe('Drag end: a CSS selector (resolves to its centre), {nodeId} from browser_snapshot, or {x, y} in CSS px viewport coordinates.'),
 		steps: z.number().int().min(1).max(100).optional().describe('Number of intermediate mouse-move steps between from and to. Default 10.'),
 		tabId: z.string().optional().describe(tabIdDescription),
 	},
@@ -601,9 +608,10 @@ server.tool(
 		key: z.string().describe('Key name (e.g. Escape, Enter, ArrowUp, F5) or a single printable character.'),
 		modifiers: z.array(z.enum(['Alt', 'Control', 'Meta', 'Shift'])).optional().describe('Modifier keys held during the press.'),
 		selector: z.string().optional().describe('CSS selector of an element to focus before pressing the key. Omit to send the key to whatever already has focus.'),
+		nodeId: z.union([z.string(), z.number()]).optional().describe('Focus an element by the nodeId browser_snapshot gave it, instead of a selector: for one with no unique selector, or inside a shadow root. Good until the page loads another document.'),
 		tabId: z.string().optional().describe(tabIdDescription),
 	},
-	async ({ key, modifiers, selector, tabId }) => toMcpResult(await bridgePost('/press', { key, modifiers, selector, tabId })),
+	async ({ key, modifiers, selector, nodeId, tabId }) => toMcpResult(await bridgePost('/press', { key, modifiers, selector, nodeId, tabId })),
 );
 
 // Type
@@ -612,12 +620,13 @@ server.tool(
 	'Type text into a text field (an <input>, a <textarea> or an editable element) by CSS selector. Adds to the end of any text already in the field; pass clear:true to replace it. A button, checkbox or other element that cannot take text is refused. Omit selector to type into whatever has focus, as a keyboard would: for a field inside a frame from another site (a cross-origin iframe), click it first with browser_click x and y, then type with no selector. The text then goes in at the caret.',
 	{
 		selector: z.string().optional().describe('CSS selector of the input element. Omit to type into whatever has focus.'),
+		nodeId: z.union([z.string(), z.number()]).optional().describe('Type into an element by the nodeId browser_snapshot gave it, instead of a selector: for one with no unique selector, or inside a shadow root. Good until the page loads another document.'),
 		text: z.string().describe('Text to type'),
 		submit: z.boolean().optional().describe('Press Enter after typing (submits forms / search boxes in one call)'),
 		clear: z.boolean().optional().describe('Replace the text already in the field instead of adding to it. Default false.'),
 		tabId: z.string().optional().describe(tabIdDescription),
 	},
-	async ({ selector, text, submit, clear, tabId }) => toMcpResult(await bridgePost('/type', { selector, text, submit, clear, tabId })),
+	async ({ selector, nodeId, text, submit, clear, tabId }) => toMcpResult(await bridgePost('/type', { selector, nodeId, text, submit, clear, tabId })),
 );
 
 // Scroll
@@ -639,16 +648,18 @@ server.tool(
 // Screenshot
 server.tool(
 	'browser_screenshot',
-	'Capture the page as a PNG (returned as an image). Heavy — use only when visual verification matters. For reading data, browser_eval or browser_snapshot is faster. Pass fullPage:true to capture the whole scrollable page (useful for tall single-page sites or layout audits); default is viewport-only. Pass waitMs to sleep before the capture when the page has running CSS transitions (theme flips, view swaps) — 400–600ms covers most Tailwind transition-colors durations.',
+	'Capture the page as a PNG (returned as an image). Heavy — use only when visual verification matters. For reading data, browser_eval or browser_snapshot is faster. Pass fullPage:true to capture the whole scrollable page (useful for tall single-page sites or layout audits); default is viewport-only. Pass waitMs to sleep before the capture when the page has running CSS transitions (theme flips, view swaps) — 400–600ms covers most Tailwind transition-colors durations. The image has one pixel per CSS pixel of the page, whatever the page zoom and the display scale, so a position in it is the x and y for browser_click; the text after it gives its size.',
 	{
 		fullPage: z.boolean().optional().describe('Capture the entire scrollable page instead of just the viewport. Default false.'),
 		waitMs: z.number().int().min(0).max(10000).optional().describe('Sleep this many milliseconds before capturing. Use when the page has running CSS transitions — className changes are synchronous but paint lags by the transition duration. Default 0.'),
+		scale: z.enum(['css', 'device']).optional().describe('css (default): one image pixel per CSS pixel. device: every pixel of the display or emulated phone, for fine detail; positions in it must then be divided by the ratio given with the image.'),
 		tabId: z.string().optional().describe(tabIdDescription),
 	},
-	async ({ fullPage, waitMs, tabId }) => {
+	async ({ fullPage, waitMs, scale, tabId }) => {
 		const params = new URLSearchParams();
 		if (fullPage) params.set('fullPage', 'true');
 		if (waitMs) params.set('waitMs', String(waitMs));
+		if (scale) params.set('scale', scale);
 		if (tabId) params.set('tabId', tabId);
 		const qs = params.toString() ? `?${params}` : '';
 		const result = await bridgeFetch(`/screenshot${qs}`);
@@ -660,7 +671,7 @@ server.tool(
 				type: 'image' as const,
 				data: result.data as string,
 				mimeType: 'image/png',
-			}],
+			}, ...(result.image ? [{ type: 'text' as const, text: describeImage(result.image) }] : [])],
 		};
 	},
 );
@@ -777,7 +788,7 @@ server.tool(
 // Snapshot (accessibility tree)
 server.tool(
 	'browser_snapshot',
-	'Return the accessibility tree of the page as a compact, pruned projection: ignored and nameless nodes are dropped and each node is flattened to { nodeId, role, name, value?, ... }. Good for understanding page structure before clicking or typing. NOTE: on a real app page even the pruned tree can be large — scope it with `selector`, or use `interactiveOnly` when you just need the clickable/typeable elements. To read one specific value, browser_eval is far cheaper than a snapshot. Returns { nodes, totalMatched, totalRaw, truncated, note? }.',
+	'Return the accessibility tree of the page as a compact, pruned projection: ignored and nameless nodes are dropped and each node is flattened to { nodeId, role, name, value?, ... }. Good for understanding page structure before clicking or typing. NOTE: on a real app page even the pruned tree can be large — scope it with `selector`, or use `interactiveOnly` when you just need the clickable/typeable elements. To read one specific value, browser_eval is far cheaper than a snapshot. Pass a node\'s nodeId to browser_click, browser_hover, browser_type, browser_press_key or browser_drag to act on it. The content of iframes is not included; `note` names the ones left out. Returns { nodes, totalMatched, totalRaw, truncated, note? }.',
 	{
 		tabId: z.string().optional().describe(tabIdDescription),
 		selector: z.string().optional().describe('CSS selector to scope the tree to. Strongly recommended on app pages — returns only this element and its descendants.'),
@@ -816,10 +827,13 @@ server.tool(
 	'Read recent console output (last 200 per tab). Each entry has type, text, timestamp, tabId, and optional target (worker/iframe/service_worker). Uncaught exceptions appear as entries with type: "exception" (text carries the message and stack trace when available). Omit tabId to aggregate across this session\'s own tabs.',
 	{
 		limit: z.number().int().min(1).max(200).default(50).describe('Max entries to return'),
+		level: z.enum(CONSOLE_LEVELS).optional().describe('Only entries this serious or more: error (with uncaught exceptions and failed asserts), warning, info, debug. Default: all.'),
+		group: z.enum(CONSOLE_GROUPS).default('exact').describe('Merge repeats into the latest one, with `count` and `firstTimestamp`. exact (default): identical entries. similar: also those whose first line differs only in numbers, such as one framework warning per component. none: every entry.'),
 		tabId: z.string().optional().describe('Filter to one tab. Omit to aggregate across this session\'s own tabs.'),
 	},
-	async ({ limit, tabId }) => {
-		const params = new URLSearchParams({ limit: String(limit) });
+	async ({ limit, level, group, tabId }) => {
+		const params = new URLSearchParams({ limit: String(limit), group });
+		if (level) params.set('level', level);
 		if (tabId) params.set('tabId', tabId);
 		return toMcpResult(await bridgeFetch(`/console?${params}`));
 	},
@@ -828,15 +842,23 @@ server.tool(
 // Network
 server.tool(
 	'browser_network',
-	'Read recent network requests (last 200 per tab). Each entry has requestId, method, url, status, type, timestamps, tabId, and optional target. Useful for diagnosing failed API calls or missing resources. Omit tabId to aggregate.',
+	'Read recent network requests (last 200 per tab). Each entry has requestId, method, url, status, type, timestamps, tabId, and optional target; one that got no answer has `failed` with Chrome\'s reason (and `canceled` when the page gave it up). Pass failed:true to find what went wrong on a page that loads many modules. Useful for diagnosing failed API calls or missing resources. Omit tabId to aggregate.',
 	{
 		limit: z.number().int().min(1).max(200).default(50).describe('Max entries to return'),
 		filter: z.string().optional().describe('Filter URLs containing this string'),
+		failed: z.boolean().optional().describe('Only requests that failed: HTTP 400 and up, or no answer at all. Not ones the page cancelled.'),
+		status: z.string().optional().describe('Only this HTTP status: a code ("404") or a class ("4xx").'),
+		type: z.string().optional().describe('Only this resource type, as in `type`: Fetch, XHR, Document, Script, Stylesheet, Image, WebSocket, …'),
+		method: z.string().optional().describe('Only this HTTP method.'),
 		tabId: z.string().optional().describe('Filter to one tab. Omit to aggregate across this session\'s own tabs.'),
 	},
-	async ({ limit, filter, tabId }) => {
+	async ({ limit, filter, failed, status, type, method, tabId }) => {
 		const params = new URLSearchParams({ limit: String(limit) });
 		if (filter) params.set('filter', filter);
+		if (failed) params.set('failed', 'true');
+		if (status) params.set('status', status);
+		if (type) params.set('type', type);
+		if (method) params.set('method', method);
 		if (tabId) params.set('tabId', tabId);
 		return toMcpResult(await bridgeFetch(`/network?${params}`));
 	},

@@ -972,7 +972,7 @@ const chrome = await load('src/standalone/chrome-process.ts');
 			eq('hover: the :hover style applies, and nothing was pressed', [hovered.ok, await evalIn('getComputedStyle(document.querySelector("#h")).color'), await evalIn('String(getSelection())')], [true, 'rgb(255, 0, 0)', '']);
 			const both = await call(socketPath, 'POST', '/hover', { selector: '#h', x: 1, y: 1, tabId });
 			const neither = await call(socketPath, 'POST', '/click', { tabId });
-			eq('selector and x/y together, or neither, are refused', [both.error, neither.error], ['Pass selector or x and y, not both.', 'Missing selector (or x and y).']);
+			eq('selector and x/y together, or neither, are refused', [both.error, neither.error], ['Pass only one of selector, nodeId, and x with y.', 'Missing target: pass selector, nodeId (from browser_snapshot), or x and y.']);
 			const inFrame = await call(socketPath, 'POST', '/click', { x: 50, y: 125, tabId });
 			eq('click at a point: lands in the frame, and says so', [inFrame.ok, inFrame.data?.at], [true, 'iframe#f']);
 			const typedIn = await call(socketPath, 'POST', '/type', { text: 'abc', tabId });

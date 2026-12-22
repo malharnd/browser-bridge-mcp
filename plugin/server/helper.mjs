@@ -28259,7 +28259,13 @@ var CDPTab = class _CDPTab {
 				var og = Object.getOwnPropertyDescriptor(Document.prototype, 'title');
 				if (og) {
 					Object.defineProperty(document, 'title', {
-						get: function() { return og.get.call(this); },
+						// The page, and a script reading it, get the title without our prefix.
+						get: function() {
+							var t = og.get.call(this);
+							var p = window.__bridgeTabPrefix || '';
+							if (p && t.indexOf(p) === 0) return t.slice(p.length);
+							return p && t === p.trim() ? '' : t;
+						},
 						set: function(v) {
 							var current = window.__bridgeTabPrefix || '';
 							var s = String(v).replace(STRIP, '');
@@ -28450,6 +28456,9 @@ var CDPTab = class _CDPTab {
         break;
       case "Network.responseReceived":
         this.onNetworkResponse(params);
+        break;
+      case "Network.loadingFailed":
+        this.onNetworkFailed(params);
         break;
       case "Target.attachedToTarget":
         this.onTargetAttached(params);
@@ -28676,6 +28685,12 @@ var CDPTab = class _CDPTab {
       entry.statusText = response.statusText;
       entry.responseTimestamp = Date.now();
     }
+  }
+  onNetworkFailed(params) {
+    const entry = this.networkMap.get(params.requestId);
+    if (!entry) return;
+    entry.failed = String(params.blockedReason ? `${params.errorText || "blocked"} (${params.blockedReason})` : params.errorText || "failed");
+    if (params.canceled === true) entry.canceled = true;
   }
   /**
    * Send a CDP command. By default routes to the primary page session
@@ -29680,6 +29695,123 @@ function decodeProfileHeader(raw) {
   return name.trim() ? name : void 0;
 }
 
+// src/capture.ts
+var usable = (view) => !!view && [view.innerWidth, view.innerHeight, view.devicePixelRatio, view.zoom, view.scale].every((v) => Number.isFinite(v) && v > 0);
+function cssClip(view, fullPage) {
+  if (!usable(view)) return void 0;
+  const is1 = (v) => Math.abs(v - 1) < 1e-3;
+  if (is1(view.devicePixelRatio) && is1(view.zoom) && is1(view.scale)) return void 0;
+  const box = fullPage ? { x: 0, y: 0, width: view.contentWidth, height: view.contentHeight } : { x: view.pageX, y: view.pageY, width: view.innerWidth, height: view.innerHeight };
+  return {
+    x: box.x * view.zoom,
+    y: box.y * view.zoom,
+    width: box.width * view.zoom,
+    height: box.height * view.zoom,
+    scale: 1 / view.devicePixelRatio
+  };
+}
+function pngSize(base64) {
+  const head = Buffer.from(base64.slice(0, 48), "base64");
+  if (head.length < 24 || head.readUInt32BE(0) !== 2303741511 || head.toString("latin1", 12, 16) !== "IHDR") return void 0;
+  return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
+}
+function imageInfo(base64, view, fullPage) {
+  const size = pngSize(base64);
+  if (!size || !usable(view)) return void 0;
+  const cssWidth = Math.round(fullPage ? view.contentWidth : view.innerWidth);
+  const cssHeight = Math.round(fullPage ? view.contentHeight : view.innerHeight);
+  if (!(cssWidth > 0)) return void 0;
+  const scale = Math.abs(size.width - cssWidth) <= 2 ? 1 : Math.round(size.width / cssWidth * 1e3) / 1e3;
+  return { ...size, cssWidth, cssHeight, scale, ...fullPage ? { fullPage: true, scrollX: Math.round(view.pageX), scrollY: Math.round(view.pageY) } : {} };
+}
+
+// src/log-filters.ts
+function requestFailed(entry) {
+  return entry.status !== void 0 && entry.status >= 400 || !!entry.failed && !entry.canceled;
+}
+function filterNetwork(entries, query) {
+  const { filter, failed, status } = query;
+  const type = query.type?.toLowerCase();
+  const method = query.method?.toUpperCase();
+  if (status && !/^[1-5](\d\d|xx)$/i.test(status)) return { error: `Unknown status "${status}": pass a code such as 404, or a class such as 4xx.` };
+  const statusFits = (code) => !status || code !== void 0 && (/xx$/i.test(status) ? Math.floor(code / 100) === Number(status[0]) : code === Number(status));
+  return {
+    entries: entries.filter((e) => (!filter || e.url.includes(filter)) && (!failed || requestFailed(e)) && statusFits(e.status) && (!type || e.type?.toLowerCase() === type) && (!method || e.method.toUpperCase() === method))
+  };
+}
+var CONSOLE_LEVELS = ["error", "warning", "info", "debug"];
+var CONSOLE_GROUPS = ["exact", "similar", "none"];
+function levelOf(type) {
+  if (type === "error" || type === "exception" || type === "assert") return "error";
+  if (type === "warning" || type === "debug") return type;
+  return "info";
+}
+function consoleAtLevel(entries, level) {
+  if (!level) return [...entries];
+  const upTo = CONSOLE_LEVELS.indexOf(level);
+  return entries.filter((e) => CONSOLE_LEVELS.indexOf(levelOf(e.type)) <= upTo);
+}
+function groupConsole(entries, mode) {
+  if (mode === "none") return [...entries];
+  const groups = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    const key = JSON.stringify([
+      entry.type,
+      entry.tabId,
+      entry.target,
+      ...mode === "similar" ? [entry.text.split("\n", 1)[0].replace(/\d+/g, "#")] : [entry.text, entry.url, entry.lineNumber, entry.columnNumber]
+    ]);
+    const seen = groups.get(key);
+    groups.delete(key);
+    groups.set(key, { latest: entry, first: seen?.first ?? entry.timestamp, count: (seen?.count ?? 0) + 1 });
+  }
+  return [...groups.values()].map(({ latest, first, count }) => count > 1 ? { ...latest, count, firstTimestamp: first } : latest);
+}
+
+// src/page-scripts.ts
+var HELPERS = `
+	const up = n => n.parentElement || (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
+	const topAt = (x, y) => {
+		let el = document.elementFromPoint(x, y);
+		while (el && el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+		return el;
+	};
+	const holds = (a, b) => { for (let n = b; n; n = up(n)) if (n === a) return true; return false; };
+	const tag = n => n.tagName.toLowerCase() + (n.id ? '#' + n.id : '');`;
+function whatIsAt(x, y) {
+  return `(() => {${HELPERS}
+		const el = topAt(${Number(x)}, ${Number(y)});
+		if (!el) return null;
+		const CONTROL = 'a[href],button,input,select,textarea,summary,label,option,[role=button],[role=link],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=option],[role=treeitem]';
+		let control = el;
+		while (control && !control.matches(CONTROL)) control = up(control);
+		const t = control || el;
+		const clean = s => String(s || '').replace(/\\s+/g, ' ').trim();
+		const byId = ids => clean((ids || '').split(/\\s+/).map(id => { const n = id && t.getRootNode().getElementById?.(id); return n ? n.textContent : ''; }).join(' '));
+		const own = () => {
+			if (t.matches('input[type=button],input[type=submit],input[type=reset]')) return clean(t.value);
+			if (t.matches('input,select,textarea')) return clean(t.labels && t.labels[0] && t.labels[0].innerText) || clean(t.placeholder) || clean(t.name);
+			if (control || !t.childElementCount) return clean(t.innerText === undefined ? t.textContent : t.innerText);
+			return '';
+		};
+		const text = byId(t.getAttribute('aria-labelledby')) || clean(t.getAttribute('aria-label')) || own() || clean(t.getAttribute('title')) || clean(t.getAttribute('alt')) || clean(control && t.querySelector('img[alt]') && t.querySelector('img[alt]').alt);
+		return { at: tag(el), ...(control && control !== el ? { inside: tag(control) } : {}), ...(text ? { text: text.length > 80 ? text.slice(0, 79) + '\u2026' : text } : {}) };
+	})()`;
+}
+function centreOf(options) {
+  return `(el, label) => {${HELPERS}
+		if (!el) return { error: 'Element not found: ' + label };
+		const fits = r => r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth;
+		if (${options.scroll} && !fits(el.getBoundingClientRect())) el.scrollIntoView({ block: 'center', inline: 'center' });
+		const r = el.getBoundingClientRect();
+		if (!r.width || !r.height) return { zeroSize: true, error: 'Element has no layout box (width or height 0), so it is not rendered: ' + label + '.' };
+		const x = r.left + r.width / 2, y = r.top + r.height / 2;
+		const out = { x, y, inViewport: fits(r) };
+		if (${options.checkCovered}) { const top = topAt(x, y); out.covered = top !== null && !holds(el, top); }
+		return out;
+	}`;
+}
+
 // src/png.ts
 import * as zlib from "zlib";
 var PNG_SIGNATURE = 2303741511;
@@ -29929,9 +30061,12 @@ function profileUrlRefusal(raw) {
   if (scheme === "about:" && (parsed.pathname === "blank" || parsed.pathname === "srcdoc")) return void 0;
   return `Refused: ${scheme.slice(0, -1)} pages cannot be opened in your Chrome profile. Local files and Chrome's own pages (settings, passwords, extensions) are off limits there, so only http(s) web pages are allowed.`;
 }
-function navigationFailure(result) {
+function navigationFailure(result, answered) {
   const errorText2 = result?.errorText;
   if (typeof errorText2 !== "string" || !errorText2 || errorText2 === "net::ERR_ABORTED") return void 0;
+  if (answered && answered.status >= 400) {
+    return `Navigation failed: the server answered HTTP ${answered.status}${answered.statusText ? ` ${answered.statusText}` : ""}, with no page to show (${errorText2})`;
+  }
   return `Navigation failed: ${errorText2}`;
 }
 function documentStatus(entries, loaderId) {
@@ -30026,9 +30161,10 @@ function pointFrom(body) {
   const x = body?.x, y = body?.y;
   return typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y) ? { x, y } : void 0;
 }
-function targetError(selector, point) {
-  if (selector && point) return "Pass selector or x and y, not both.";
-  if (!selector && !point) return "Missing selector (or x and y).";
+function targetError(selector, point, nodeId) {
+  const given = [Boolean(selector), nodeId !== void 0 && nodeId !== null && nodeId !== "", Boolean(point)].filter(Boolean).length;
+  if (given > 1) return "Pass only one of selector, nodeId, and x with y.";
+  if (given === 0) return "Missing target: pass selector, nodeId (from browser_snapshot), or x and y.";
   return void 0;
 }
 var TOUCH_MODE_NOTE = "Touch emulation is on (mobile: true): browser_click and browser_drag send touch input, as a phone would. There is no hover on a touch screen, so hover styles and tooltips do not show, and a touch held still selects text. Clear it with browser_emulate {reset:true} to get mouse input back.";
@@ -30118,7 +30254,7 @@ function projectAXNodes(nodes, opts = {}) {
     if (opts.interactiveOnly && !(role && INTERACTIVE_ROLES.has(role))) continue;
     const keepIgnored = node.ignored === true && opts.includeIgnored === true;
     if (!name && !(role && INTERACTIVE_ROLES.has(role)) && !keepIgnored) continue;
-    const entry = { nodeId: node.nodeId };
+    const entry = node.backendDOMNodeId === void 0 ? {} : { nodeId: String(node.backendDOMNodeId) };
     if (keepIgnored) entry.ignored = true;
     if (role) entry.role = role;
     if (name) entry.name = name;
@@ -30473,18 +30609,119 @@ var BridgeServer = class {
    * the CDP timeout. Later writes by the handler are dropped. A call to a tab
    * that is showing, or one the bridge cannot ask about, keeps waiting.
    */
-  /** What is on top at a viewport point, as `{ at: "iframe#id" }`; nothing when the page cannot say. */
+  /** What is on top at a viewport point ({@link whatIsAt}); nothing when the page cannot say. */
   async elementAt(tab, x, y) {
     try {
-      const r = await tab.send("Runtime.evaluate", {
-        expression: `(() => { const el = document.elementFromPoint(${Number(x)}, ${Number(y)}); return el ? el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') : null; })()`,
-        returnByValue: true
-      });
-      const at = r.result?.value;
-      return at ? { at } : {};
+      const r = await tab.send("Runtime.evaluate", { expression: whatIsAt(x, y), returnByValue: true });
+      return r.result?.value ?? {};
     } catch {
       return {};
     }
+  }
+  /** The document each tab had when its last snapshot was taken: a nodeId means nothing in another one. */
+  snapshotDocuments = /* @__PURE__ */ new WeakMap();
+  /** The id of a tab's current document; empty when the browser does not say. */
+  async documentId(tab) {
+    const r = await tab.send("Page.getFrameTree").catch(() => void 0);
+    return r?.frameTree?.frame?.loaderId ?? "";
+  }
+  /**
+   * Run a function `(el, label)`, given as source, on the element a CSS
+   * selector or a snapshot's nodeId names, and return what it returns.
+   * Undefined when the page gave no answer (a selector that does not parse).
+   */
+  async onElement(tab, target, fn) {
+    if (typeof target === "string") {
+      const label = JSON.stringify(target);
+      const r = await tab.send("Runtime.evaluate", {
+        expression: `(${fn})(document.querySelector(${label}), ${label})`,
+        returnByValue: true,
+        awaitPromise: true
+      });
+      return r.result?.value;
+    }
+    const fail = (error) => ({ error });
+    const id = String(target.nodeId);
+    if (!/^\d+$/.test(id)) return fail(`"${id}" is not a nodeId: pass one from browser_snapshot.`);
+    const taken = this.snapshotDocuments.get(tab);
+    if (taken === void 0) return fail(`No snapshot of this tab has been taken, so nodeId ${id} names nothing yet. Call browser_snapshot first.`);
+    if (taken !== await this.documentId(tab)) return fail(`This tab has since loaded another page, so nodeId ${id} no longer names anything. Call browser_snapshot again.`);
+    const gone = `The element with nodeId ${id} is no longer in the page. Call browser_snapshot again.`;
+    let objectId;
+    try {
+      const node = await tab.send("DOM.resolveNode", { backendNodeId: Number(id) });
+      objectId = node.object?.objectId;
+    } catch {
+    }
+    if (!objectId) return fail(gone);
+    try {
+      const r = await tab.send("Runtime.callFunctionOn", {
+        objectId,
+        // A piece of text stands for the element it is in.
+        functionDeclaration: `function() {
+					const el = this.nodeType === 9 ? this.documentElement : this.nodeType === 1 ? this : this.parentElement || (this.parentNode && this.parentNode.host);
+					if (!el || !el.isConnected) return { error: ${JSON.stringify(gone)} };
+					return (${fn})(el, ${JSON.stringify(`nodeId ${id}`)});
+				}`,
+        returnByValue: true,
+        awaitPromise: true
+      });
+      return r.result?.value;
+    } finally {
+      tab.send("Runtime.releaseObject", { objectId }).catch(() => void 0);
+    }
+  }
+  /** The visible frames in a page, or in the part of it a selector names: `iframe#id (https://host)`. At most five. */
+  async framesIn(tab, selector) {
+    const r = await tab.send("Runtime.evaluate", {
+      expression: `(() => {
+				const found = [];
+				const walk = root => {
+					if (root.matches && root.matches('iframe,frame')) { const b = root.getBoundingClientRect(); if (b.width > 1 && b.height > 1) found.push(root); }
+					for (const el of root.querySelectorAll('*')) {
+						if (el.matches('iframe,frame')) { const b = el.getBoundingClientRect(); if (b.width > 1 && b.height > 1) found.push(el); }
+						if (el.shadowRoot) walk(el.shadowRoot);
+					}
+				};
+				const root = ${selector ? `document.querySelector(${JSON.stringify(selector)})` : "document"};
+				if (root) walk(root);
+				const name = f => { let host = ''; try { host = new URL(f.src, location.href).origin; } catch {} return f.tagName.toLowerCase() + (f.id ? '#' + f.id : '') + (host && host !== 'null' ? ' (' + host + ')' : ''); };
+				return [...found.slice(0, 5).map(name), ...(found.length > 5 ? [(found.length - 5) + ' more'] : [])];
+			})()`,
+      returnByValue: true
+    }).catch(() => void 0);
+    return Array.isArray(r?.result?.value) ? r.result.value : [];
+  }
+  /** The page's size, scroll position and scales, for {@link cssClip}; undefined when the page does not answer. */
+  async pageView(tab) {
+    try {
+      const [page, layout] = await Promise.all([
+        tab.send("Runtime.evaluate", { expression: "({ innerWidth, innerHeight, devicePixelRatio })", returnByValue: true }),
+        tab.send("Page.getLayoutMetrics")
+      ]);
+      const value = page.result?.value;
+      const viewport = layout.cssVisualViewport;
+      const content = layout.cssContentSize;
+      if (!value || !viewport || !content) return void 0;
+      return {
+        ...value,
+        zoom: viewport.zoom ?? 1,
+        scale: viewport.scale,
+        pageX: viewport.pageX,
+        pageY: viewport.pageY,
+        contentWidth: content.width,
+        contentHeight: content.height
+      };
+    } catch {
+      return void 0;
+    }
+  }
+  /** Capture the viewport or the whole page, at one image px per CSS px unless `deviceSize`. */
+  async capture(tab, { fullPage = false, deviceSize = false } = {}) {
+    const view = await this.pageView(tab);
+    const clip = deviceSize ? void 0 : cssClip(view, fullPage);
+    const { data } = await tab.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: fullPage, ...clip ? { clip } : {} });
+    return { data, info: imageInfo(data, view, fullPage) };
   }
   /** Middleware for reads that need the tab drawn (screenshots, colours); controlling calls get it from {@link claimControl}. */
   keepsDrawn() {
@@ -30583,8 +30820,8 @@ var BridgeServer = class {
     return { tab };
   }
   /**
-   * Resolve a `/click`/`/drag` target — a CSS selector or an explicit
-   * `{x, y}` — to a centre point in CSS px, viewport-relative (the coordinate
+   * Resolve a `/click`/`/drag` target — a CSS selector, a snapshot's
+   * `{nodeId}` or an explicit `{x, y}` — to a centre point in CSS px, viewport-relative (the coordinate
    * space `Input.dispatchMouseEvent` and `document.elementFromPoint` both
    * use). A selector is scrolled into view first only if it isn't already:
    * an element already on screen keeps its position, so a drag anchored to
@@ -30598,7 +30835,8 @@ var BridgeServer = class {
    * centre point, in the same round trip.
    */
   async resolvePoint(tab, target, options = {}) {
-    if (target && typeof target === "object") {
+    const byId = !!target && typeof target === "object" && target.nodeId !== void 0;
+    if (target && typeof target === "object" && !byId) {
       const x = Number(target.x);
       const y = Number(target.y);
       if (!Number.isFinite(x) || !Number.isFinite(y)) {
@@ -30606,32 +30844,15 @@ var BridgeServer = class {
       }
       return { x, y, inViewport: true };
     }
-    if (typeof target !== "string" || !target) {
-      return { error: "Expected a CSS selector string or {x, y}" };
+    if (!byId && (typeof target !== "string" || !target)) {
+      return { error: "Expected a CSS selector string, {nodeId} or {x, y}" };
     }
-    const selectorJson = JSON.stringify(target);
-    const result = await tab.send("Runtime.evaluate", {
-      expression: `(() => {
-				const sel = ${selectorJson};
-				const el = document.querySelector(sel);
-				if (!el) return { error: 'Element not found: ' + sel };
-				const fits = r => r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth;
-				if (${options.scroll !== false} && !fits(el.getBoundingClientRect())) el.scrollIntoView({ block: 'center', inline: 'center' });
-				const r = el.getBoundingClientRect();
-				if (!r.width || !r.height) return { zeroSize: true, error: 'Element has no layout box (width or height 0), so it is not rendered: ' + sel + '.' };
-				const x = r.left + r.width / 2, y = r.top + r.height / 2;
-				const out = { x, y, inViewport: fits(r) };
-				if (${options.checkCovered === true}) {
-					const top = document.elementFromPoint(x, y);
-					out.covered = top !== null && top !== el && !el.contains(top);
-				}
-				return out;
-			})()`,
-      returnByValue: true,
-      awaitPromise: true
-    });
-    const val = result.result.value;
-    if (!val) return { error: `Failed to resolve selector: ${target}` };
+    const val = await this.onElement(
+      tab,
+      target,
+      centreOf({ scroll: options.scroll !== false, checkCovered: options.checkCovered === true })
+    );
+    if (!val) return { error: `Failed to resolve ${byId ? `nodeId ${target.nodeId}` : `selector: ${target}`}` };
     if (val.error) return { error: val.error + (val.zeroSize ? options.zeroSizeHint ?? "" : "") };
     return { x: val.x, y: val.y, inViewport: val.inViewport === true, ...val.covered !== void 0 ? { covered: val.covered } : {} };
   }
@@ -30717,29 +30938,23 @@ var BridgeServer = class {
       return {};
     }
   }
-  /** Focus the element a selector names, or explain why not. Shared by `/type` and `/press`. */
-  async focusSelector(tab, selector, { textField = false } = {}) {
-    const result = await tab.send("Runtime.evaluate", {
-      expression: `(() => {
-				const sel = ${JSON.stringify(selector)};
-				const el = document.querySelector(sel);
-				if (!el) return { error: 'Element not found: ' + sel };
-				if (${textField}) {
-					// Typed text goes to whatever has focus: refuse an element that cannot take it.
-					const NOT_TEXT = ['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'color', 'range', 'hidden'];
-					const tag = el.tagName.toLowerCase();
-					const text = el.isContentEditable || tag === 'textarea' || (tag === 'input' && !NOT_TEXT.includes(el.type));
-					if (!text) return { error: 'Cannot type into ' + sel + ': it is ' + (/^[aeiou]/.test(tag) ? 'an' : 'a') + ' <' + tag + (tag === 'input' ? ' type=' + el.type : '') + '>, not a text field. Use an <input>, a <textarea> or an editable element.' };
-					if (el.disabled) return { error: 'Cannot type into ' + sel + ': it is disabled.' };
-					if (el.readOnly) return { error: 'Cannot type into ' + sel + ': it is read-only.' };
-				}
-				el.focus();
-				return { focused: true };
-			})()`,
-      returnByValue: true,
-      awaitPromise: true
-    });
-    return { error: result.result.value?.error };
+  /** Focus the element a selector or a nodeId names, or explain why not. Shared by `/type` and `/press`. */
+  async focusElement(tab, target, { textField = false } = {}) {
+    const result = await this.onElement(tab, target, `(el, label) => {
+			if (!el) return { error: 'Element not found: ' + label };
+			if (${textField}) {
+				// Typed text goes to whatever has focus: refuse an element that cannot take it.
+				const NOT_TEXT = ['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'color', 'range', 'hidden'];
+				const tag = el.tagName.toLowerCase();
+				const text = el.isContentEditable || tag === 'textarea' || (tag === 'input' && !NOT_TEXT.includes(el.type));
+				if (!text) return { error: 'Cannot type into ' + label + ': it is ' + (/^[aeiou]/.test(tag) ? 'an' : 'a') + ' <' + tag + (tag === 'input' ? ' type=' + el.type : '') + '>, not a text field. Use an <input>, a <textarea> or an editable element.' };
+				if (el.disabled) return { error: 'Cannot type into ' + label + ': it is disabled.' };
+				if (el.readOnly) return { error: 'Cannot type into ' + label + ': it is read-only.' };
+			}
+			el.focus();
+			return { focused: true };
+		}`);
+    return { error: result?.error };
   }
   setupRoutes() {
     this.app.use((req, res, next) => {
@@ -30851,7 +31066,7 @@ var BridgeServer = class {
           return;
         }
         const tab = await this.cdp.openTab(url, makeActive, beside, this.clientIdFor(req), req.body.show === true);
-        res.json({ ok: true, data: { tabId: tab.tabId, url: tab.url, title: tab.title, icon: tab.iconUri } });
+        res.json({ ok: true, data: { tabId: tab.tabId, url: tab.url, title: tab.title, icon: tab.iconUri, ...statusFields(documentStatus(tab.network)) } });
       } catch (err) {
         res.json({ ok: false, error: errorText(err) });
       }
@@ -30921,7 +31136,7 @@ var BridgeServer = class {
         }
         if (!tabId && clientId) this.cdp.setActiveForClient(resolved.tab.tabId, clientId);
         const result = await resolved.tab.send("Page.navigate", { url });
-        const failed = navigationFailure(result);
+        const failed = navigationFailure(result, documentStatus(resolved.tab.network, result?.loaderId));
         if (failed) {
           res.json({ ok: false, error: failed });
           return;
@@ -30968,15 +31183,16 @@ var BridgeServer = class {
     });
     this.app.post("/click", existingTab, quick, controls, painted, async (req, res) => {
       try {
-        const { selector, script, button = "left" } = req.body;
+        const { selector, nodeId, script, button = "left" } = req.body;
         const point = pointFrom(req.body);
-        const pick = targetError(selector, point);
+        const pick = targetError(selector, point, nodeId);
         if (pick) {
           res.json({ ok: false, error: pick });
           return;
         }
-        if (script && !selector) {
-          res.json({ ok: false, error: "script:true calls el.click() on an element, so it needs a selector, not x and y." });
+        const element = selector ? String(selector) : point ? void 0 : { nodeId };
+        if (script && !element) {
+          res.json({ ok: false, error: "script:true calls el.click() on an element, so it needs a selector or a nodeId, not x and y." });
           return;
         }
         if (button !== "left" && button !== "right") {
@@ -30999,19 +31215,7 @@ var BridgeServer = class {
           return;
         }
         if (script) {
-          const selectorJson = JSON.stringify(selector);
-          const result = await tab.send("Runtime.evaluate", {
-            expression: `(() => {
-							const sel = ${selectorJson};
-							const el = document.querySelector(sel);
-							if (!el) return { error: 'Element not found: ' + sel };
-							el.click();
-							return { clicked: true };
-						})()`,
-            returnByValue: true,
-            awaitPromise: true
-          });
-          const val = result.result.value;
+          const val = await this.onElement(tab, element, `(el, label) => { if (!el) return { error: 'Element not found: ' + label }; el.click(); return { clicked: true }; }`);
           if (val?.error) {
             res.json({ ok: false, error: val.error });
             return;
@@ -31019,14 +31223,14 @@ var BridgeServer = class {
           res.json({ ok: true, data: { ...val, method: "script" } });
           return;
         }
-        const at = await this.resolvePoint(tab, selector ?? point, { zeroSizeHint: " Pass script:true to click via JS instead.", checkCovered: Boolean(selector) });
+        const at = await this.resolvePoint(tab, element ?? point, { zeroSizeHint: " Pass script:true to click via JS instead.", checkCovered: Boolean(element) });
         if ("error" in at) {
           res.json({ ok: false, error: at.error });
           return;
         }
         const { x, y } = at;
         await this.settle(tab);
-        const under = selector ? {} : await this.elementAt(tab, x, y);
+        const under = await this.elementAt(tab, x, y);
         if (touch) {
           const ready = await this.prepareTouch(tab);
           if ("error" in ready) {
@@ -31054,9 +31258,9 @@ var BridgeServer = class {
     });
     this.app.post("/hover", existingTab, quick, controls, painted, async (req, res) => {
       try {
-        const { selector } = req.body;
+        const { selector, nodeId } = req.body;
         const point = pointFrom(req.body);
-        const pick = targetError(selector, point);
+        const pick = targetError(selector, point, nodeId);
         if (pick) {
           res.json({ ok: false, error: pick });
           return;
@@ -31071,7 +31275,7 @@ var BridgeServer = class {
           res.json({ ok: false, error: "There is no hover under touch emulation (browser_emulate mobile:true): input is touch, as on a phone, and a touch screen has no pointer resting on the page. Clear it with browser_emulate {reset:true} to hover with the mouse." });
           return;
         }
-        const at = await this.resolvePoint(tab, selector ?? point, { checkCovered: Boolean(selector) });
+        const at = await this.resolvePoint(tab, selector || point || { nodeId }, { checkCovered: !point });
         if ("error" in at) {
           res.json({ ok: false, error: at.error });
           return;
@@ -31079,7 +31283,7 @@ var BridgeServer = class {
         const { x, y } = at;
         await this.settle(tab);
         await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", buttons: 0 });
-        const under = selector ? {} : await this.elementAt(tab, x, y);
+        const under = await this.elementAt(tab, x, y);
         res.json({ ok: true, data: { hovered: true, x, y, covered: at.covered === true, ...under } });
       } catch (err) {
         res.json({ ok: false, error: errorText(err) });
@@ -31158,7 +31362,11 @@ var BridgeServer = class {
     });
     this.app.post("/press", existingTab, quick, controls, painted, async (req, res) => {
       try {
-        const { key, selector } = req.body;
+        const { key, selector, nodeId } = req.body;
+        if (selector && nodeId !== void 0) {
+          res.json({ ok: false, error: "Pass only one of selector and nodeId." });
+          return;
+        }
         if (!key) {
           res.json({ ok: false, error: "Missing key" });
           return;
@@ -31174,8 +31382,8 @@ var BridgeServer = class {
           res.json({ ok: false, error: `Unknown key "${key}". Supported names: ${SUPPORTED_KEY_NAMES.join(", ")}. Any single printable character also works.` });
           return;
         }
-        if (selector) {
-          const focus = await this.focusSelector(tab, String(selector));
+        if (selector || nodeId !== void 0) {
+          const focus = await this.focusElement(tab, selector ? String(selector) : { nodeId });
           if (focus.error) {
             res.json({ ok: false, error: focus.error });
             return;
@@ -31205,7 +31413,11 @@ var BridgeServer = class {
     });
     this.app.post("/type", existingTab, quick, controls, painted, async (req, res) => {
       try {
-        const { selector, text, submit, clear } = req.body;
+        const { selector, nodeId, text, submit, clear } = req.body;
+        if (selector && nodeId !== void 0) {
+          res.json({ ok: false, error: "Pass only one of selector and nodeId." });
+          return;
+        }
         if (typeof text !== "string") {
           res.json({ ok: false, error: "Missing text" });
           return;
@@ -31215,7 +31427,7 @@ var BridgeServer = class {
           res.json({ ok: false, error: resolved.error });
           return;
         }
-        if (!selector) {
+        if (!selector && nodeId === void 0) {
           const focused = await resolved.tab.send("Runtime.evaluate", {
             expression: `(() => { const el = document.activeElement; if (!el || el === document.body || el === document.documentElement) return null; return el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''); })()`,
             returnByValue: true
@@ -31238,7 +31450,7 @@ var BridgeServer = class {
           res.json({ ok: true, data: { typed: text.length, submitted: Boolean(submit), cleared: Boolean(clear), into } });
           return;
         }
-        const focus = await this.focusSelector(resolved.tab, String(selector), { textField: true });
+        const focus = await this.focusElement(resolved.tab, selector ? String(selector) : { nodeId }, { textField: true });
         if (focus.error) {
           res.json({ ok: false, error: focus.error });
           return;
@@ -31385,12 +31597,13 @@ var BridgeServer = class {
         }).catch(() => void 0);
         const page = sizeProbe?.result?.value;
         const outside = (p) => !!page && (p.x < 0 || p.y < 0 || p.x >= page.w || p.y >= page.h);
+        const zoom = (await this.pageView(tab))?.zoom ?? 1;
         const samples = [];
         for (const point of points) {
           const shot = await tab.send("Page.captureScreenshot", {
             format: "png",
             captureBeyondViewport: true,
-            clip: { x: point.x, y: point.y, width: 1, height: 1, scale: 1 }
+            clip: { x: point.x * zoom, y: point.y * zoom, width: 1, height: 1, scale: 1 }
           });
           const image = decodePng(Buffer.from(shot.data, "base64"));
           const cx = (image.width - 1) / 2;
@@ -31422,11 +31635,8 @@ var BridgeServer = class {
         if (waitMs > 0) {
           await new Promise((resolve3) => setTimeout(resolve3, waitMs));
         }
-        const result = await resolved.tab.send("Page.captureScreenshot", {
-          format: "png",
-          captureBeyondViewport: fullPage
-        });
-        res.json({ ok: true, data: result.data });
+        const { data, info } = await this.capture(resolved.tab, { fullPage, deviceSize: req.query.scale === "device" });
+        res.json({ ok: true, data, ...info ? { image: info } : {} });
       } catch (err) {
         res.json({ ok: false, error: errorText(err) });
       }
@@ -31599,8 +31809,8 @@ var BridgeServer = class {
             returnByValue: true,
             awaitPromise: true
           });
-          const shot = await resolved.tab.send("Page.captureScreenshot", { format: "png" });
-          res.json({ ok: true, data: { totalSlices, scrollHeight, viewportHeight, slice, top: targetY, image: shot.data } });
+          const { data, info } = await this.capture(resolved.tab);
+          res.json({ ok: true, data: { totalSlices, scrollHeight, viewportHeight, slice, top: targetY, image: data, ...info ? { scale: info.scale } : {} } });
         } finally {
           await resolved.tab.send("Runtime.evaluate", {
             expression: `window.scrollTo(${prevX}, ${prevY})`,
@@ -31732,18 +31942,25 @@ var BridgeServer = class {
             return;
           }
         }
+        this.snapshotDocuments.set(resolved.tab, await this.documentId(resolved.tab));
         const tree = await resolved.tab.send("Accessibility.getFullAXTree");
         let nodes = tree.nodes ?? [];
         if (rootId) nodes = descendantsOf(nodes, rootId);
         const rootIgnored = !!rootId && nodes.length === 0;
         if (rootIgnored) nodes = scopedNodes.slice(0, 1);
-        const ignoredNote = rootIgnored && scopedNodes[0]?.ignored ? { note: `${selector} is ignored by the accessibility tree (aria-hidden, hidden, or presentational), so assistive tech does not see it${includeIgnored ? "" : "; pass includeIgnored to see its node"}.` } : {};
+        const notes = [];
+        if (rootIgnored && scopedNodes[0]?.ignored) {
+          notes.push(`${selector} is ignored by the accessibility tree (aria-hidden, hidden, or presentational), so assistive tech does not see it${includeIgnored ? "" : "; pass includeIgnored to see its node"}.`);
+        }
         if (full) {
           res.json({ ok: true, data: nodes });
           return;
         }
         const projected = projectAXNodes(nodes, { includeIgnored, interactiveOnly });
         const truncated = projected.length > limit;
+        if (truncated) notes.push(`Showing ${limit} of ${projected.length} nodes. Narrow with selector=, or raise limit=. For specific values prefer /eval.`);
+        const frames = await this.framesIn(resolved.tab, selector);
+        if (frames.length) notes.push(`What is inside ${frames.join(", ")} is not in this snapshot: it covers this document, not the frames in it. Reach a frame with browser_screenshot and x and y, or open its address in a tab of its own.`);
         res.json({
           ok: true,
           data: {
@@ -31751,8 +31968,7 @@ var BridgeServer = class {
             totalMatched: projected.length,
             totalRaw: nodes.length,
             truncated,
-            ...ignoredNote,
-            ...truncated ? { note: `Showing ${limit} of ${projected.length} nodes. Narrow with selector=, or raise limit=. For specific values prefer /eval.` } : {}
+            ...notes.length ? { note: notes.join(" ") } : {}
           }
         });
       } catch (err) {
@@ -31784,22 +32000,34 @@ var BridgeServer = class {
         return;
       }
       const entries = tabId ? this.cdp.consoleForTab(tabId, clientId) : this.cdp.scopedTabIds(clientId).flatMap((id) => this.cdp.consoleForTab(id, clientId)).sort((a, b) => a.timestamp - b.timestamp);
-      res.json({ ok: true, data: entries.slice(-limit) });
+      const level = req.query.level;
+      const group = req.query.group ?? "none";
+      if (level && !CONSOLE_LEVELS.includes(level)) {
+        res.json({ ok: false, error: `Unknown level "${level}": use ${CONSOLE_LEVELS.join(", ")}.` });
+        return;
+      }
+      if (!CONSOLE_GROUPS.includes(group)) {
+        res.json({ ok: false, error: `Unknown group "${group}": use ${CONSOLE_GROUPS.join(", ")}.` });
+        return;
+      }
+      res.json({ ok: true, data: groupConsole(consoleAtLevel(entries, level), group).slice(-limit) });
     }));
     this.app.get("/network", this.guarded((req, res) => {
       const limit = parseInt(req.query.limit) || 50;
       const tabId = req.query.tabId;
-      const filter = req.query.filter;
+      const text = (name) => typeof req.query[name] === "string" ? req.query[name] : void 0;
       const clientId = this.clientIdFor(req);
       if (tabId && !this.cdp.hasTab(tabId, clientId)) {
         res.json({ ok: false, error: `No tab with id ${tabId}` });
         return;
       }
-      let entries = tabId ? this.cdp.networkForTab(tabId, clientId) : this.cdp.scopedTabIds(clientId).flatMap((id) => this.cdp.networkForTab(id, clientId)).sort((a, b) => a.timestamp - b.timestamp);
-      if (filter) {
-        entries = entries.filter((e) => e.url.includes(filter));
+      const entries = tabId ? this.cdp.networkForTab(tabId, clientId) : this.cdp.scopedTabIds(clientId).flatMap((id) => this.cdp.networkForTab(id, clientId)).sort((a, b) => a.timestamp - b.timestamp);
+      const found = filterNetwork(entries, { filter: text("filter"), failed: req.query.failed === "true", status: text("status"), type: text("type"), method: text("method") });
+      if (found.error !== void 0) {
+        res.json({ ok: false, error: found.error });
+        return;
       }
-      res.json({ ok: true, data: entries.slice(-limit) });
+      res.json({ ok: true, data: found.entries.slice(-limit) });
     }));
     this.app.post("/network/clear", this.guarded((req, res) => {
       const tabId = req.query.tabId;

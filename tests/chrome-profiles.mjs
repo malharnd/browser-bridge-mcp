@@ -113,6 +113,21 @@ function cdpClient(url) {
 	});
 }
 
+/** A page to aim at: marks and buttons at known places, two buttons with one name, one under another element, one in a shadow root, and some console and network traffic. */
+const MARKS = `<!doctype html><title>Marks</title><style>body{margin:0;width:2000px;height:3000px}body>*{position:absolute}.m{width:20px;height:20px}</style>
+	<div class="m" style="left:600px;top:200px;background:#f00"></div><div class="m" style="left:1900px;top:2900px;background:#00f"></div>
+	<button style="left:460px;top:20px;width:100px;height:30px" onclick="hits.push('open')"><span>Open</span> preview</button>
+	<button style="left:564px;top:20px;width:130px;height:30px" onclick="hits.push('stop')">Stop live preview</button>
+	<button style="left:20px;top:100px" onclick="hits.push('row1')">Edit</button><button style="left:20px;top:140px" onclick="hits.push('row2')">Edit</button>
+	<button style="left:20px;top:2000px" onclick="hits.push('far')">Far down</button>
+	<label style="left:20px;top:180px">Your name <input></label>
+	<button id="under" style="left:20px;top:220px;width:120px;height:30px">Under</button><div id="over" style="left:20px;top:220px;width:120px;height:30px;background:#eee">Cookie notice</div>
+	<div id="host" style="left:20px;top:260px"></div>
+	<iframe id="f" src="http://localhost:PORT/inner" style="left:20px;top:320px;width:200px;height:60px"></iframe>
+	<script>window.hits = []; host.attachShadow({ mode: 'open' }).innerHTML = '<button>In shadow</button>'; host.shadowRoot.firstChild.onclick = () => hits.push('shadow');
+	for (const n of [1, 2, 3]) console.warn('[Demo warn]: row ' + n); console.log('plain'); console.log('plain'); console.error('broken');
+	fetch('/api', { method: 'POST' }).catch(() => 0); fetch('/drop').catch(() => 0); fetch('/ok').catch(() => 0);</script>`;
+
 /**
  * A headful browser on a temp user-data dir with two profiles open, for the
  * live Chrome-profiles sections. `Local State` is pre-seeded with the names
@@ -121,7 +136,7 @@ function cdpClient(url) {
  * run hands `<base>/p2` in Profile 2 to it. `--remote-debugging-port=0` on a
  * non-default dir writes `DevToolsActivePort` and asks for no Allow.
  *
- * `zoom` is Profile 1's default page zoom (1.1 for 110%).
+ * `zoom` is Profile 1's default page zoom (1.1 for 110%), `scale` the display's (1.5 for 150%).
  *
  * Pages: `/busy` spins for 8 s; `/framed` holds `/app` in a frame from another
  * site (localhost, not 127.0.0.1) and keeps what it reports in `got`; anything else is a small page titled by its path.
@@ -129,7 +144,7 @@ function cdpClient(url) {
  * two profiles with two distinct names in time. `stop()` kills only the pid
  * this started, waits for it, and removes the temp dir.
  */
-async function launchProfileChrome(label, { zoom } = {}) {
+async function launchProfileChrome(label, { zoom, scale } = {}) {
 	const { findBrowser } = await load('src/standalone/browser-path.ts');
 	const { readProfiles } = await load('src/chrome-profiles/chrome-data.ts');
 	const found = findBrowser(process.env, process.platform, fs.existsSync, process.env.LOCALAPPDATA);
@@ -153,6 +168,12 @@ async function launchProfileChrome(label, { zoom } = {}) {
 		else if (req.url === '/app') res.end(`<style>body{margin:0;height:3000px}#r{position:absolute;right:0;top:0;width:60px;height:40px}</style><button id="r">R</button>
 			<script>const tell = e => parent.postMessage({ type: e.type, id: e.target.id, ctrl: e.ctrlKey, width: innerWidth }, '*');
 			for (const t of ['click', 'wheel', 'mousemove', 'touchstart']) addEventListener(t, tell, { capture: true, passive: true }); tell({ type: 'ready', target: {} });</script>`);
+		else if (req.url === '/marks') res.end(MARKS.replaceAll('PORT', pages.address().port));
+		else if (req.url === '/inner') res.end('<button>Inside</button>');
+		else if (req.url === '/empty404') { res.statusCode = 404; res.end(); }
+		else if (req.url === '/page404') { res.statusCode = 404; res.end('<title>nope</title>nope'); }
+		else if (req.url === '/api') { res.statusCode = 400; res.end('{}'); }
+		else if (req.url === '/drop') req.socket.destroy();
 		else if (req.url === '/busy') res.end('<title>busy</title><script>const end = Date.now() + 8000; while (Date.now() < end) {}</script>');
 		else res.end(`<title>${req.url}</title>${req.url}`);
 	});
@@ -164,6 +185,7 @@ async function launchProfileChrome(label, { zoom } = {}) {
 		// Off screen, Chrome would report every tab of the window hidden: this keeps
 		// document.visibilityState telling which tab is in front of its window.
 		'--disable-backgrounding-occluded-windows',
+		...(scale ? [`--force-device-scale-factor=${scale}`] : []),
 	];
 	const portFile = path.join(dir, 'DevToolsActivePort');
 	let browser;
@@ -1331,7 +1353,7 @@ async function launchProfileChrome(label, { zoom } = {}) {
 // ---------------------------------------------------------------- the profiles helper process, against a real two-profile browser
 {
 	section('agent tabs behind, minimized and zoomed, with a frame from another site (live)');
-	const fx = await launchProfileChrome('hidden and zoomed tabs', { zoom: 1.1 });
+	const fx = await launchProfileChrome('hidden and zoomed tabs', { zoom: 1.1, scale: 1.5 });
 	if (fx) {
 		const logs = [];
 		const log = { appendLine: l => logs.push(l) };
@@ -1343,6 +1365,7 @@ async function launchProfileChrome(label, { zoom } = {}) {
 			const core = await loadTogether(`
 				export { BridgeServer } from './src/http-server';
 				export { CDPManager } from './src/cdp';
+				export { decodePng } from './src/png';
 				export { setSettings, setTabHost } from './src/platform';
 				export { ProfileHost } from './src/chrome-profiles/profile-host';
 				export { socketPathFor, ensureSocketsDir } from './src/socket-path';
@@ -1404,6 +1427,104 @@ async function launchProfileChrome(label, { zoom } = {}) {
 			await sleep(200);
 			eq('a click sent straight after a navigation is not lost', [early.ok, await page('got.some(m => m.type === "top")')], [true, true]);
 
+			// Aiming: what a screenshot shows at x, y is what a click at x, y hits, whatever the zoom and the display's scale.
+			const shoot = async (query = '') => {
+				const shot = await call('GET', `/screenshot?tabId=${tab.tabId}${query}`);
+				if (!shot.ok) throw new Error(`screenshot: ${shot.error}`);
+				const image = core.decodePng(Buffer.from(shot.data, 'base64'));
+				/** The middle of the pixels of one colour, or null. A display's colour profile shifts them a little. */
+				const find = want => {
+					let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+					for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) {
+						const o = (y * image.width + x) * image.channels;
+						if (want.every((v, i) => (v ? image.data[o + i] > 190 : image.data[o + i] < 70))) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+					}
+					return x1 < 0 ? null : [(x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2];
+				};
+				return { info: shot.image, size: [image.width, image.height], red: find([1, 0, 0]), blue: find([0, 0, 1]) };
+			};
+			const near = (a, b, by = 1.5) => !!a && a.every((v, i) => Math.abs(v - b[i]) <= by);
+			const marks = await call('POST', '/navigate', { tabId: tab.tabId, url: `${fx.base}/marks` });
+			await sleep(700);
+			const inner = await page('[innerWidth, innerHeight]');
+			const seen = await shoot();
+			eq('screenshot: as many pixels as the page has CSS px, and the mark where the page has it', [seen.size, near(seen.red, [610, 210]), seen.info?.scale, seen.info?.cssWidth], [inner, true, 1, inner[0]]);
+			const device = await shoot('&scale=device');
+			eq('scale=device: every pixel of the display, and the ratio with it', [device.size[0] > inner[0] * 1.6, near(device.red.map(v => v / device.info.scale), [610, 210])], [true, true]);
+			const whole = await shoot('&fullPage=true');
+			eq('fullPage: the whole page, not cut off by the zoom', [near(whole.size, [2000, 3000], 2), near(whole.red, [610, 210], 2), near(whole.blue, [1910, 2910], 2.5), whole.info?.scrollY], [true, true, true, 0]);
+			await page('scrollTo(0, 100)');
+			await sleep(200);
+			eq('scrolled: positions are the viewport\'s', near((await shoot()).red, [610, 110]), true);
+			await page('scrollTo(0, 0)');
+			const slice = await call('GET', `/screenshot-slice?tabId=${tab.tabId}&slice=0`);
+			eq('a slice is sized the same way', slice.data?.image ? [Buffer.from(slice.data.image, 'base64').readUInt32BE(16), slice.data.scale] : slice, [inner[0], 1]);
+			const colour = await call('POST', '/pixel', { tabId: tab.tabId, points: [{ x: 610, y: 210 }] });
+			eq('pixel: the colour at that place on the page', [colour.data?.samples?.[0]?.r > 190, colour.data?.samples?.[0]?.g < 70], [true, true]);
+
+			// What was hit.
+			const hits = async () => page('hits.splice(0)');
+			const spot = await call('POST', '/click', { tabId: tab.tabId, x: 480, y: 35 });
+			eq('a click at a point says what it hit: the element, the control around it, its text', [spot.data?.at, spot.data?.inside, spot.data?.text, await hits()], ['span', 'button', 'Open preview', ['open']]);
+			const wrong = await call('POST', '/click', { tabId: tab.tabId, x: 640, y: 35 });
+			eq('so hitting the wrong one shows', [wrong.data?.at, wrong.data?.text, await hits()], ['button', 'Stop live preview', ['stop']]);
+			const covered = await call('POST', '/click', { tabId: tab.tabId, selector: '#under' });
+			eq('a click on a covered element says what got it instead', [covered.data?.covered, covered.data?.at, covered.data?.text], [true, 'div#over', 'Cookie notice']);
+			const shadow = await call('POST', '/hover', { tabId: tab.tabId, x: 40, y: 270 });
+			eq('inside an open shadow root too', [shadow.data?.at, shadow.data?.text], ['button', 'In shadow']);
+
+			// By nodeId, as the snapshot lists it.
+			const snap = async query => (await call('GET', `/snapshot?tabId=${tab.tabId}${query ?? ''}`)).data;
+			const tree = await snap();
+			const idOf = (name, nth = 0, role = 'button') => tree.nodes.filter(n => n.role === role && n.name === name)[nth]?.nodeId;
+			const second = await call('POST', '/click', { tabId: tab.tabId, nodeId: idOf('Edit', 1) });
+			eq('click by nodeId: the second of two buttons with one name', [second.error, second.data?.text, second.data?.covered, await hits()], [undefined, 'Edit', false, ['row2']]);
+			const far = await call('POST', '/click', { tabId: tab.tabId, nodeId: Number(idOf('Far down')) });
+			eq('one below the fold is scrolled to; a number does as well', [far.error, await hits()], [undefined, ['far']]);
+			await page('scrollTo(0, 0)');
+			const sh = await call('POST', '/click', { tabId: tab.tabId, nodeId: idOf('In shadow') });
+			eq('one in a shadow root, which no selector reaches, and it is not taken for covered', [sh.error, sh.data?.covered, await hits()], [undefined, false, ['shadow']]);
+			const js = await call('POST', '/click', { tabId: tab.tabId, nodeId: idOf('Under'), script: true });
+			eq('script: true takes a nodeId too', [js.error, js.data?.method], [undefined, 'script']);
+			const field = await call('POST', '/type', { tabId: tab.tabId, nodeId: idOf('Your name', 0, 'textbox'), text: 'Ann' });
+			eq('type by nodeId', [field.error, await page('document.querySelector("input").value')], [undefined, 'Ann']);
+			eq('hover, press and drag take one as well', [
+				(await call('POST', '/hover', { tabId: tab.tabId, nodeId: idOf('Edit') })).data?.text,
+				(await call('POST', '/press', { tabId: tab.tabId, nodeId: idOf('Edit'), key: 'Enter' })).error,
+				(await call('POST', '/drag', { tabId: tab.tabId, from: { nodeId: idOf('Edit') }, to: { x: 300, y: 300 } })).error, await hits(),
+			], ['Edit', undefined, undefined, ['row1']]);
+			const gone = idOf('Edit');
+			await page('document.querySelectorAll("button").forEach(b => b.textContent === "Edit" && b.remove())');
+			eq('an element that has left the page: says so', /no longer in the page/.test((await call('POST', '/click', { tabId: tab.tabId, nodeId: gone })).error ?? ''), true);
+			eq('something that is not a nodeId', /from browser_snapshot/.test((await call('POST', '/click', { tabId: tab.tabId, nodeId: 'abc' })).error ?? ''), true);
+			eq('the snapshot names a frame it cannot show', [tree.nodes.some(n => n.name === 'Inside'), /iframe#f/.test(tree.note ?? ''), /not in this snapshot/.test(tree.note ?? '')], [false, true, true]);
+			eq('but not for a part of the page without one', (await snap('&selector=label')).note, undefined);
+
+			// Titles, console and network.
+			eq('the page\'s own title, without the tab number the user sees', [await page('document.title'), marks.data?.title, await page('document.querySelector("title").textContent')], ['Marks', 'Marks', '(1) Marks']);
+			await page('document.title = "Renamed"');
+			eq('also after the page renames itself', [await page('document.title'), await page('document.querySelector("title").textContent')], ['Renamed', '(1) Renamed']);
+			const logOf = async query => (await call('GET', `/console?tabId=${tab.tabId}${query}`)).data?.filter(e => /Demo warn|plain|broken/.test(e.text));
+			eq('console: at a level, and grouped', [(await logOf('&level=error')).map(e => e.text), (await logOf('&level=warning&group=similar')).map(e => [e.text, e.count ?? 1]), (await logOf('&group=exact')).find(e => e.text === 'plain')?.count],
+				[['broken'], [['[Demo warn]: row 3', 3], ['broken', 1]], 2]);
+			eq('console: a wrong level is refused', /error, warning, info/.test((await call('GET', `/console?tabId=${tab.tabId}&level=loud`)).error ?? ''), true);
+			const failedOf = async query => (await call('GET', `/network?tabId=${tab.tabId}${query}`)).data?.map(e => [new URL(e.url).pathname, e.status ?? e.failed]);
+			for (const deadline = Date.now() + 5000; !(await failedOf('&failed=true')).some(e => e[0] === '/drop') && Date.now() < deadline;) await sleep(100);
+			const failedNow = (await failedOf('&failed=true')).filter(e => e[0] !== '/favicon.ico').sort();
+			eq('network: only what failed', [failedNow[0], failedNow[1]?.[0], /^net::/.test(failedNow[1]?.[1] ?? ''), failedNow.length], [['/api', 400], '/drop', true, 2]);
+			eq('network: by method and status', [await failedOf('&method=POST'), await failedOf('&status=4xx&filter=/api')], [[['/api', 400]], [['/api', 400]]]);
+
+			// Error pages.
+			eq('a 404 with no page says so', (await call('POST', '/navigate', { tabId: tab.tabId, url: `${fx.base}/empty404` })).error, 'Navigation failed: the server answered HTTP 404 Not Found, with no page to show (net::ERR_HTTP_RESPONSE_CODE_FAILURE)');
+			const page404 = await call('POST', '/navigate', { tabId: tab.tabId, url: `${fx.base}/page404` });
+			eq('one with its own page still opens, with its status', [page404.ok, page404.data?.status], [true, 404]);
+			eq('a nodeId from the page before is refused, whatever has that id now', /has since loaded another page/.test((await call('POST', '/click', { tabId: tab.tabId, nodeId: idOf('In shadow') })).error ?? ''), true);
+			const opened = await call('POST', '/tab/open', { url: `${fx.base}/page404` });
+			eq('tab_open gives the status too', opened.data?.status, 404);
+			if (opened.data?.tabId) await call('POST', `/tab/close/${opened.data.tabId}`);
+			await call('POST', '/navigate', { tabId: tab.tabId, url: `${fx.base}/framed` });
+			await sleep(500);
+
 			const { windowId } = await fx.send('Browser.getWindowForTarget', { targetId: tab.browserTab.targetId });
 			const user = (await fx.pages()).find(t => t.url === `${fx.base}/p1`);
 			const userSees = async () => {
@@ -1419,12 +1540,12 @@ async function launchProfileChrome(label, { zoom } = {}) {
 				eq(`${where}: so does a hover`, [hover.error, hover.quick, !!hover.event], [undefined, true, true]);
 				const wheel = await act('wheel', '/scroll', { x: 100, y: 200, deltaY: 100 });
 				eq(`${where}: and a wheel turn`, [wheel.error, wheel.quick, !!wheel.event], [undefined, true, true]);
-				const px = Math.round(natural.w * natural.dpr);
+				const px = natural.w;
 				const first = await png();
 				eq(`${where}: a screenshot`, [first.quick, Math.abs(first.width - px) <= 2], [true, true]);
 				const phone = await call('POST', '/emulate', { tabId: tab.tabId, width: 390, height: 700, mobile: true });
 				const small = await png();
-				eq(`${where}: a phone size, and a screenshot of it`, [phone.error, small.quick, small.width < px], [undefined, true, true]);
+				eq(`${where}: a phone size, and a screenshot of it`, [phone.error, small.quick, small.width === await page('innerWidth')], [undefined, true, true]);
 				const tap = await act('touchstart', '/click', { x: 100, y: 200 });
 				eq(`${where}: a tap, without bringing the tab forward`, [tap.error, tap.quick, !!tap.event, tap.data?.broughtToFront], [undefined, true, true, undefined]);
 				const reset = await call('POST', '/emulate', { tabId: tab.tabId, reset: true });

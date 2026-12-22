@@ -253,15 +253,15 @@ const section = name => console.log(`\n${name}`);
 	const v = value => ({ value });
 
 	const nodes = [
-		{ nodeId: '1', role: v('RootWebArea'), name: v('PrintStream'), childIds: ['2', '3'] },
-		{ nodeId: '2', role: v('button'), name: v('Save'), properties: [
+		{ nodeId: 'ax1', backendDOMNodeId: 1, role: v('RootWebArea'), name: v('PrintStream'), childIds: ['ax2', 'ax3'] },
+		{ nodeId: 'ax2', backendDOMNodeId: 2, role: v('button'), name: v('Save'), properties: [
 			{ name: 'disabled', value: v(false) }, { name: 'focused', value: v(true) }, { name: 'live', value: v('polite') },
 		] },
-		{ nodeId: '3', role: v('generic'), name: v(''), childIds: ['4'] },
-		{ nodeId: '4', role: v('textbox'), name: v('Search'), value: v('abc') },
-		{ nodeId: '5', role: v('StaticText'), name: v('hidden'), ignored: true },
-		{ nodeId: '6', role: v('button'), name: v('') },
-		{ nodeId: '7', role: v('InlineTextBox'), name: v('duplicate of parent') },
+		{ nodeId: 'ax3', backendDOMNodeId: 3, role: v('generic'), name: v(''), childIds: ['ax4'] },
+		{ nodeId: 'ax4', backendDOMNodeId: 4, role: v('textbox'), name: v('Search'), value: v('abc') },
+		{ nodeId: 'ax5', backendDOMNodeId: 5, role: v('StaticText'), name: v('hidden'), ignored: true },
+		{ nodeId: 'ax6', backendDOMNodeId: 6, role: v('button'), name: v('') },
+		{ nodeId: 'ax7', backendDOMNodeId: 7, role: v('InlineTextBox'), name: v('duplicate of parent') },
 	];
 
 	eq('drops ignored, unnamed generics and duplicate roles', project(nodes).map(n => n.nodeId), ['1', '2', '4', '6']);
@@ -273,9 +273,9 @@ const section = name => console.log(`\n${name}`);
 	eq('includeIgnored restores them', project(nodes, { includeIgnored: true }).map(n => n.nodeId), ['1', '2', '4', '5', '6']);
 
 	// Ignored nodes are mostly unnamed: includeIgnored must not let the unnamed rule drop them again.
-	eq('includeIgnored keeps unnamed ignored nodes, marked', project([{ nodeId: '8', role: v('generic'), name: v(''), ignored: true }], { includeIgnored: true }), [{ nodeId: '8', ignored: true, role: 'generic' }]);
+	eq('includeIgnored keeps unnamed ignored nodes, marked', project([{ nodeId: 'ax8', backendDOMNodeId: 8, role: v('generic'), name: v(''), ignored: true }], { includeIgnored: true }), [{ nodeId: '8', ignored: true, role: 'generic' }]);
 
-	eq('descendantsOf includes root and children', descendantsOf(nodes, '3').map(n => n.nodeId), ['3', '4']);
+	eq('descendantsOf includes root and children', descendantsOf(nodes, 'ax3').map(n => n.nodeId), ['ax3', 'ax4']);
 	eq('descendantsOf tolerates an unknown root', descendantsOf(nodes, 'nope'), []);
 	eq('descendantsOf survives a cyclic tree', descendantsOf([{ nodeId: 'a', childIds: ['b'] }, { nodeId: 'b', childIds: ['a'] }], 'a').map(n => n.nodeId), ['a', 'b']);
 	// Siblings must come back in document order, not reversed by the LIFO stack.
@@ -285,15 +285,16 @@ const section = name => console.log(`\n${name}`);
 	// Tristate props arrive as strings; "false" must drop like a boolean false,
 	// "true" must normalise to a boolean, and a numeric value must survive.
 	const tri = [
-		{ nodeId: 'c1', role: v('checkbox'), name: v('A'), properties: [{ name: 'checked', value: v('false') }] },
-		{ nodeId: 'c2', role: v('checkbox'), name: v('B'), properties: [{ name: 'checked', value: v('true') }] },
-		{ nodeId: 'c3', role: v('checkbox'), name: v('C'), properties: [{ name: 'checked', value: v('mixed') }] },
-		{ nodeId: 's1', role: v('slider'), name: v('Vol'), value: v(42) },
+		{ nodeId: 'c1', backendDOMNodeId: 31, role: v('checkbox'), name: v('A'), properties: [{ name: 'checked', value: v('false') }] },
+		{ nodeId: 'c2', backendDOMNodeId: 32, role: v('checkbox'), name: v('B'), properties: [{ name: 'checked', value: v('true') }] },
+		{ nodeId: 'c3', backendDOMNodeId: 33, role: v('checkbox'), name: v('C'), properties: [{ name: 'checked', value: v('mixed') }] },
+		{ nodeId: 's1', backendDOMNodeId: 34, role: v('slider'), name: v('Vol'), value: v(42) },
 	];
-	eq('drops tristate "false"', project(tri)[0], { nodeId: 'c1', role: 'checkbox', name: 'A' });
-	eq('normalises tristate "true" to boolean', project(tri)[1], { nodeId: 'c2', role: 'checkbox', name: 'B', checked: true });
-	eq('keeps tristate "mixed"', project(tri)[2], { nodeId: 'c3', role: 'checkbox', name: 'C', checked: 'mixed' });
-	eq('keeps a numeric value', project(tri)[3], { nodeId: 's1', role: 'slider', name: 'Vol', value: 42 });
+	eq('a node with no DOM node behind it has no id to click by', project([{ nodeId: '5', role: v('button'), name: v('X') }]), [{ role: 'button', name: 'X' }]);
+	eq('drops tristate "false"', project(tri)[0], { nodeId: '31', role: 'checkbox', name: 'A' });
+	eq('normalises tristate "true" to boolean', project(tri)[1], { nodeId: '32', role: 'checkbox', name: 'B', checked: true });
+	eq('keeps tristate "mixed"', project(tri)[2], { nodeId: '33', role: 'checkbox', name: 'C', checked: 'mixed' });
+	eq('keeps a numeric value', project(tri)[3], { nodeId: '34', role: 'slider', name: 'Vol', value: 42 });
 
 	// The point of the exercise: framework wrappers must collapse to nothing.
 	const spa = [];
@@ -1307,7 +1308,8 @@ const section = name => console.log(`\n${name}`);
 	eq('the eval hint names requestAnimationFrame', /requestAnimationFrame/.test(core.notShowingHint('hidden')), true);
 	eq('a point needs finite x and y', [core.pointFrom({ x: 1, y: 2 }), core.pointFrom({ x: 1 }), core.pointFrom({ x: '1', y: 2 }), core.pointFrom({ x: NaN, y: 2 }), core.pointFrom(undefined)], [{ x: 1, y: 2 }, undefined, undefined, undefined, undefined]);
 	eq('selector or point: exactly one', [core.targetError('#a', undefined), core.targetError(undefined, { x: 1, y: 1 }), core.targetError('#a', { x: 1, y: 1 }), core.targetError('', undefined)],
-		[undefined, undefined, 'Pass selector or x and y, not both.', 'Missing selector (or x and y).']);
+		[undefined, undefined, 'Pass only one of selector, nodeId, and x with y.', 'Missing target: pass selector, nodeId (from browser_snapshot), or x and y.']);
+	eq('or a nodeId, also alone', [core.targetError(undefined, undefined, '12'), core.targetError('#a', undefined, 12), core.targetError(undefined, { x: 1, y: 1 }, 12)].map(e => e?.slice(0, 13)), [undefined, 'Pass only one', 'Pass only one']);
 	eq('the joined-tab notice names both tabs, the number, and where calls go',
 		core.joinedTabNotice('tab-new', 2, 'tab-old', 'tab-old'),
 		'A page in your tab tab-old opened a new tab, which joined this session: tab-new (number 2). Calls without a tabId still go to tab-old. Pass tabId: "tab-new" to work in the new tab, or close it with browser_tab_close.');
@@ -1458,6 +1460,8 @@ const section = name => console.log(`\n${name}`);
 
 	// Page.navigate reports some failures in `errorText` and still resolves.
 	eq('a refused navigation is a failure', m.navigationFailure({ frameId: 'f', errorText: 'net::ERR_UNSAFE_PORT' }), 'Navigation failed: net::ERR_UNSAFE_PORT');
+	eq('an error page with no content says its HTTP status', m.navigationFailure({ errorText: 'net::ERR_HTTP_RESPONSE_CODE_FAILURE' }, { status: 404, statusText: 'Not Found' }), 'Navigation failed: the server answered HTTP 404 Not Found, with no page to show (net::ERR_HTTP_RESPONSE_CODE_FAILURE)');
+	eq('a status from before is not blamed for a network failure', m.navigationFailure({ errorText: 'net::ERR_CONNECTION_REFUSED' }, { status: 200 }), 'Navigation failed: net::ERR_CONNECTION_REFUSED');
 	eq('ERR_ABORTED (a download, or a navigation the page replaced) is not', m.navigationFailure({ frameId: 'f', errorText: 'net::ERR_ABORTED' }), undefined);
 	eq('a clean navigation is not', m.navigationFailure({ frameId: 'f', loaderId: 'l' }), undefined);
 
@@ -1626,6 +1630,77 @@ const section = name => console.log(`\n${name}`);
 	} finally {
 		await server.stop();
 	}
+}
+
+// ------------------------------------------------- screenshots: sized to the page's CSS px
+{
+	section('capture — a position in a screenshot is a position for a click');
+	const m = await load('src/capture.ts');
+	const view = { innerWidth: 985, innerHeight: 641, devicePixelRatio: 1.65, zoom: 1.1, scale: 1, pageX: 0, pageY: 150, contentWidth: 2000, contentHeight: 3000 };
+	const round = clip => clip && Object.fromEntries(Object.entries(clip).map(([k, v]) => [k, Math.round(v * 1000) / 1000]));
+	eq('zoomed page on a scaled display: the clip is in zoomed px, and scaled back to CSS px', round(m.cssClip(view, false)), { x: 0, y: 165, width: 1083.5, height: 705.1, scale: 0.606 });
+	eq('full page: the whole document, from its top', round(m.cssClip(view, true)), { x: 0, y: 0, width: 2200, height: 3300, scale: 0.606 });
+	eq('an unscaled page is captured as it is', m.cssClip({ ...view, devicePixelRatio: 1, zoom: 1 }, false), undefined);
+	eq('zoomed out so far that the ratio is 1 again: still clipped, or a full page would be cut off', round(m.cssClip({ ...view, devicePixelRatio: 1, zoom: 0.5 }, true)), { x: 0, y: 0, width: 1000, height: 1500, scale: 1 });
+	eq('a phone page shown zoomed out is captured at its CSS size too', round(m.cssClip({ ...view, innerWidth: 980, innerHeight: 1750, devicePixelRatio: 1, zoom: 1, scale: 0.4, pageY: 0 }, false)), { x: 0, y: 0, width: 980, height: 1750, scale: 1 });
+	eq('no metrics, or senseless ones: no clip', [m.cssClip(undefined, false), m.cssClip({ ...view, devicePixelRatio: 0 }, false), m.cssClip({ ...view, innerWidth: 0 }, false)], [undefined, undefined, undefined]);
+
+	const png = (w, h) => { const b = Buffer.alloc(33); b.writeUInt32BE(0x89504e47, 0); b.writeUInt32BE(0x0d0a1a0a, 4); b.write('IHDR', 12); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b.toString('base64'); };
+	eq('the size is read from the image itself', [m.pngSize(png(985, 641)), m.pngSize('iVBORstub'), m.pngSize('')], [{ width: 985, height: 641 }, undefined, undefined]);
+	eq('what was captured: pixels, CSS size, and the ratio between them', m.imageInfo(png(985, 641), view, false), { width: 985, height: 641, cssWidth: 985, cssHeight: 641, scale: 1 });
+	eq('a device-size image says its ratio', m.imageInfo(png(1625, 1058), view, false)?.scale, 1.65);
+	eq('a full page carries where the viewport is', m.imageInfo(png(2000, 3000), view, true), { width: 2000, height: 3000, cssWidth: 2000, cssHeight: 3000, scale: 1, fullPage: true, scrollX: 0, scrollY: 150 });
+	eq('nothing to say without the page\'s size', m.imageInfo(png(10, 10), undefined, false), undefined);
+
+	eq('said with the image: use positions as they are', /985×641 px.*same as the page's CSS pixels.*x and y/.test(m.describeImage({ width: 985, height: 641, cssWidth: 985, cssHeight: 641, scale: 1 })), true);
+	eq('or divide by the ratio', /divide.*by 1\.65/.test(m.describeImage({ width: 1625, height: 1058, cssWidth: 985, cssHeight: 641, scale: 1.65 })), true);
+	eq('on a full page, subtract the scroll position', /subtract.*0.*150/.test(m.describeImage({ width: 2000, height: 3000, cssWidth: 2000, cssHeight: 3000, scale: 1, fullPage: true, scrollX: 0, scrollY: 150 })), true);
+}
+
+// ------------------------------------------------- console and network filters
+{
+	section('log filters — the one failing call among sixty modules');
+	const m = await load('src/log-filters.ts');
+	const net = [
+		{ requestId: '1', method: 'GET', url: 'http://x/a.js', status: 200, type: 'Script' },
+		{ requestId: '2', method: 'POST', url: 'http://x/api', status: 400, type: 'Fetch' },
+		{ requestId: '3', method: 'GET', url: 'http://x/down', type: 'XHR', failed: 'net::ERR_CONNECTION_REFUSED' },
+		{ requestId: '4', method: 'GET', url: 'http://x/left', type: 'Fetch', failed: 'net::ERR_ABORTED', canceled: true },
+		{ requestId: '5', method: 'GET', url: 'http://x/pending', type: 'Fetch' },
+		{ requestId: '6', method: 'GET', url: 'http://x/gone', status: 503, type: 'Document' },
+	];
+	const ids = q => { const r = m.filterNetwork(net, q); return r.error ?? r.entries.map(e => e.requestId).join(''); };
+	eq('failed: error statuses and requests that never got an answer, not cancelled or pending ones', ids({ failed: true }), '236');
+	eq('status: one code, or a class', [ids({ status: '400' }), ids({ status: '5xx' }), ids({ status: '2XX' })], ['2', '6', '1']);
+	eq('type and method, in any case', [ids({ type: 'fetch' }), ids({ method: 'post' })], ['245', '2']);
+	eq('filters combine, with the URL text too', ids({ failed: true, type: 'Fetch', filter: '/api' }), '2');
+	eq('no filter: everything', ids({}), '123456');
+	eq('a status that is neither is refused, not ignored', /404.*4xx/.test(ids({ status: 'bad' })), true);
+
+	const log = (type, text, timestamp, extra) => ({ type, text, timestamp, ...extra });
+	const cons = [log('log', 'a', 1), log('warning', 'w', 2), log('error', 'e', 3), log('exception', 'x', 4), log('debug', 'd', 5), log('assert', 's', 6), log('info', 'i', 7)];
+	const types = level => m.consoleAtLevel(cons, level).map(e => e.type);
+	eq('level error: errors, uncaught exceptions and failed asserts', types('error'), ['error', 'exception', 'assert']);
+	eq('level warning adds warnings', types('warning'), ['warning', 'error', 'exception', 'assert']);
+	eq('level info leaves out only debug', types('info').includes('debug'), false);
+	eq('level debug, or none: everything', [types('debug').length, types(undefined).length], [7, 7]);
+
+	const vue = [
+		log('warning', '[Vue warn]: Missing prop\n at <Row id=1>', 1), log('warning', '[Vue warn]: Missing prop\n at <Row id=2>', 2),
+		log('log', 'same', 3), log('log', 'other', 4), log('log', 'same', 5), log('log', 'n 1', 6), log('log', 'n 2', 7),
+	];
+	eq('exact: only true repeats merge, at the last one\'s place, with a count and the first time', m.groupConsole(vue, 'exact').map(e => [e.text.split('\n')[0], e.timestamp, e.count, e.firstTimestamp]),
+		[['[Vue warn]: Missing prop', 1, undefined, undefined], ['[Vue warn]: Missing prop', 2, undefined, undefined], ['other', 4, undefined, undefined], ['same', 5, 2, 3], ['n 1', 6, undefined, undefined], ['n 2', 7, undefined, undefined]]);
+	eq('similar: the same first line apart from numbers', m.groupConsole(vue, 'similar').map(e => [e.text.split('\n')[0], e.count]), [['[Vue warn]: Missing prop', 2], ['other', undefined], ['same', 2], ['n 2', 2]]);
+	eq('none: left alone', m.groupConsole(vue, 'none').length, 7);
+	eq('another type, tab or frame is not a repeat', m.groupConsole([log('log', 'q', 1), log('error', 'q', 2), log('log', 'q', 3, { tabId: 't' }), log('log', 'q', 4, { target: 'iframe' })], 'exact').length, 4);
+
+	const { CDPTab } = await load('src/cdp-tab.ts');
+	const tab = new CDPTab('t', { appendLine() {} });
+	for (const id of ['r1', 'r2']) tab.handleEvent('Network.requestWillBeSent', { requestId: id, type: 'Fetch', request: { method: 'GET', url: 'http://x/' } });
+	tab.handleEvent('Network.loadingFailed', { requestId: 'r1', errorText: 'net::ERR_CONNECTION_REFUSED', canceled: false });
+	tab.handleEvent('Network.loadingFailed', { requestId: 'r2', errorText: 'net::ERR_ABORTED', canceled: true });
+	eq('a request that never got an answer says why', tab.network.map(e => [e.failed, e.canceled]), [['net::ERR_CONNECTION_REFUSED', undefined], ['net::ERR_ABORTED', true]]);
 }
 
 // ------------------------------------------------------------------ manifest

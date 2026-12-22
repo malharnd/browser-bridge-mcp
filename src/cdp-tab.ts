@@ -62,6 +62,10 @@ export interface NetworkEntry {
 	type?: string;
 	timestamp: number;
 	responseTimestamp?: number;
+	/** Why the request got no (complete) answer, as Chrome puts it (`net::ERR_CONNECTION_REFUSED`). */
+	failed?: string;
+	/** Set with `failed` when the page itself gave the request up (it navigated away, or aborted it). */
+	canceled?: true;
 	/** Target type for entries originating in a child session (worker, iframe, service_worker). Absent for top-level requests. */
 	target?: string;
 	/** Set by CDPManager when aggregating across tabs. */
@@ -888,7 +892,13 @@ export class CDPTab {
 				var og = Object.getOwnPropertyDescriptor(Document.prototype, 'title');
 				if (og) {
 					Object.defineProperty(document, 'title', {
-						get: function() { return og.get.call(this); },
+						// The page, and a script reading it, get the title without our prefix.
+						get: function() {
+							var t = og.get.call(this);
+							var p = window.__bridgeTabPrefix || '';
+							if (p && t.indexOf(p) === 0) return t.slice(p.length);
+							return p && t === p.trim() ? '' : t;
+						},
 						set: function(v) {
 							var current = window.__bridgeTabPrefix || '';
 							var s = String(v).replace(STRIP, '');
@@ -1121,6 +1131,9 @@ export class CDPTab {
 				break;
 			case 'Network.responseReceived':
 				this.onNetworkResponse(params);
+				break;
+			case 'Network.loadingFailed':
+				this.onNetworkFailed(params);
 				break;
 			case 'Target.attachedToTarget':
 				this.onTargetAttached(params);
@@ -1384,6 +1397,13 @@ export class CDPTab {
 			entry.statusText = response.statusText;
 			entry.responseTimestamp = Date.now();
 		}
+	}
+
+	private onNetworkFailed(params: Record<string, unknown>): void {
+		const entry = this.networkMap.get(params.requestId as string);
+		if (!entry) return;
+		entry.failed = String(params.blockedReason ? `${params.errorText || 'blocked'} (${params.blockedReason})` : params.errorText || 'failed');
+		if (params.canceled === true) entry.canceled = true;
 	}
 
 	/**
