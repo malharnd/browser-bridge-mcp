@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.malharnd/browser-bridge-mcp",
+  "description": "Lets agents drive a real browser: your signed-in Chrome profile, its own Chrome, or VS Code's.",
+  "repository": {
+    "url": "https://github.com/malharnd/browser-bridge-mcp",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@malharnd/browser-bridge-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "BROWSER_MCP_PROFILE",
+          "description": "Work in this Chrome profile, by the name Chrome shows. Needs remote debugging on in Chrome.",
+          "isRequired": false
+        },
+        {
+          "name": "BROWSER_MCP_EXECUTABLE",
+          "description": "Browser to launch for the bridge's own window, when Chrome or Edge is not found.",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

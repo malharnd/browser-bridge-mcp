@@ -1,0 +1,11 @@
+{
+  "name": "browser-bridge",
+  "displayName": "Browser Bridge",
+  "version": "0.1.0",
+  "description": "Lets Claude drive a real browser on your computer: a window of its own, your own Chrome profile, or VS Code's integrated browser.",
+  "author": { "name": "Malhar Dhawle" },
+  "homepage": "https://github.com/malharnd/browser-bridge-mcp#readme",
+  "repository": "https://github.com/malharnd/browser-bridge-mcp",
+  "license": "MIT",
+  "keywords": ["browser", "chrome", "vscode", "mcp", "automation", "testing"]
+}

@@ -1,0 +1,17 @@
+{
+	"compilerOptions": {
+		// esbuild bundles the server as an ES module (dist/mcp-server.mjs), so
+		// it is checked as one: it finds helper.mjs beside it via import.meta.url.
+		"module": "ES2022",
+		"moduleResolution": "Bundler",
+		"target": "ES2022",
+		"lib": [
+			"ES2022"
+		],
+		"sourceMap": true,
+		"rootDir": "src",
+		"strict": true,
+		"skipLibCheck": true
+	},
+	"include": ["src/mcp-server.ts"]
+}

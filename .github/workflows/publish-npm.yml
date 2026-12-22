@@ -1,0 +1,63 @@
+name: Publish to npm
+
+# Publishes @malharnd/browser-bridge-mcp when a GitHub release is published,
+# with npm trusted publishing (OIDC): no npm token is stored anywhere.
+#
+# Off until the repository variable NPM_PUBLISH is "true". Before that:
+# publish the first version by hand, then add this workflow as the package's
+# trusted publisher on npmjs.com. RELEASING.md has the steps.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish
+    # Pre-releases (v0.1.0-pr1 and the like) carry a .vsix to try, and are not published.
+    if: vars.NPM_PUBLISH == 'true' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or newer.
+      - name: Check npm version
+        run: |
+          node -e '
+            const [a, b, c] = process.argv[1].split(".").map(Number);
+            if (a < 11 || (a === 11 && (b < 5 || (b === 5 && c < 1)))) {
+              console.error(`npm ${process.argv[1]} is too old for trusted publishing (needs 11.5.1).`);
+              process.exit(1);
+            }' "$(npm --version)"
+      - name: Check the release tag matches package.json
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION="$(node -p 'require("./package.json").version')"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "Release tag $TAG does not match package.json version $VERSION (expected v$VERSION)."
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run npm:pack
+      - run: npm run test:npm
+      - name: Publish
+        run: npm publish "build/malharnd-browser-bridge-mcp-$(node -p 'require("./package.json").version').tgz" --access public

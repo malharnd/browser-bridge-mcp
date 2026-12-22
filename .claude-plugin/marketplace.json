@@ -1,0 +1,12 @@
+{
+  "name": "malharnd",
+  "description": "Browser Bridge: lets Claude drive a real browser on your computer.",
+  "owner": { "name": "Malhar Dhawle" },
+  "plugins": [
+    {
+      "name": "browser-bridge",
+      "source": "./plugin",
+      "description": "Lets Claude drive a real browser on your computer: a window of its own, your own Chrome profile, or VS Code's integrated browser."
+    }
+  ]
+}
