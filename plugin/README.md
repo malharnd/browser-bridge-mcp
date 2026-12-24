@@ -10,6 +10,8 @@ It uses one of three browsers:
 
 ## Install
 
+Install it from Claude's plugin directory if you found it there, or in Claude Code with:
+
 ```text
 /plugin install browser-bridge --marketplace malharnd/browser-bridge-mcp
 ```
@@ -38,6 +40,8 @@ A session stays in its one profile. By default Claude sees only the tabs it open
 ## What it runs, stores and sends
 
 - **Runs:** `server/mcp-server.mjs` with Node.js. On first use that starts `server/helper.mjs` in the background, which starts Chrome or Edge, or connects to your Chrome. The helper stops by itself a minute or so after the browser is closed and no session uses it. On Windows, while you use your own Chrome profile, it also runs a small hidden PowerShell process that reads the title of the active window, to give the keyboard back to the tab you were typing in.
+- **Looks up on your computer:** which program started it, so that it picks the right VS Code window, and whether its own browser or helper is still running. It asks `ps` on macOS and Linux, and PowerShell or `tasklist` on Windows. It stops only the browser and helper it started. To find your Chrome profiles it reads their names and Chrome's debugging address from Chrome's own files, not your passwords or cookies.
+- **Listens:** the helper takes calls from the MCP server through a local socket (a named pipe on Windows), not a network port.
 - **Stores:** settings, the window's login profile, logs and downloads, all in `~/.browser-bridge-mcp` on your computer. Logs can hold the addresses of pages it opened.
 - **Sends:** nothing to the author, and no usage data. It connects only to the browser on your computer. The browser loads the pages it is told to open, and what the tools read goes to Claude, as part of your conversation.
 

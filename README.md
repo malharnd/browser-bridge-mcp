@@ -6,7 +6,7 @@ A browser bridge for AI agents over MCP. Agents (Claude Code, Codex, Claude Desk
 - **A standalone Chrome or Edge window** that the bridge opens itself, with a saved login profile, for any MCP app without VS Code.
 - **Your own Chrome profile for a client**, already signed in to that client's accounts, with each session locked to its profile.
 
-> **Early version (0.1.0).** It is developed and used on Windows. Not tried by hand yet: macOS and Linux, and the newest fixes (screenshot positions, clicking by `nodeId`) in an everyday signed-in Chrome profile or in VS Code's browser; those passed in separate test browsers. It is not on npm or the VS Code Marketplace yet, so install the Claude Code plugin or build it from this repo.
+> **Early version (0.1.1).** It is developed and used on Windows. Not tried by hand yet: macOS and Linux, where only the automated tests ran, and the newest fixes (screenshot positions, clicking by `nodeId`) in VS Code's browser. It is not on npm or the VS Code Marketplace yet, so install the Claude Code plugin or build it from this repo.
 
 ## How it works
 

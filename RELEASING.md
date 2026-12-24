@@ -146,6 +146,10 @@ claude plugin validate ./plugin --profile directory --strict
 
 Users get a new copy only when the version changes.
 
+### Anthropic's plugin directory
+
+Submitted at <https://claude.ai/directory/manage> as a **Plugin bundle**: repository `malharnd/browser-bridge-mcp`, plugin path `plugin`, branch `main`. Once it is listed, the directory checks every new commit on `main` that changes the plugin, so raise the version with each one. The [checklist](https://claude.com/docs/plugins/pre-submission-checklist) says what it checks. Reviewers hold any plugin whose server is a Node.js program, and ours is over the size the validator reads (256 KiB), so expect a person to look at it.
+
 ## Verify
 
 - Marketplace listing shows the new version: <https://marketplace.visualstudio.com/items?itemName=malharnd.browser-bridge-mcp>

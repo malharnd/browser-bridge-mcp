@@ -5,7 +5,10 @@ All notable changes to Browser Bridge MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [0.1.1] — 2026-12-24
+
+### Security
+- **The bundled libraries are up to date.** The MCP SDK, Express, `ws` and the packages they use moved to versions without known security problems, and zod, which checks tool input, to version 4.
 
 ### Added
 - **First version of Browser Bridge MCP.** One set of MCP tools (`browser_navigate`, `browser_click`, `browser_type`, `browser_eval`, `browser_screenshot`, `browser_snapshot` and more) drives a real browser for any agent that speaks MCP or HTTP. It started from [vscode-integrated-browser-mcp](https://github.com/thimo/vscode-integrated-browser-mcp) by Thimo Jansen (MIT).

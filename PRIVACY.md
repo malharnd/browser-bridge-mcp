@@ -8,7 +8,9 @@ The pages in the tabs it drives, including pages you are signed in to: their tex
 
 On Windows, while you use your own Chrome profile, it also reads the title of the active window, to give the keyboard back to the tab you were typing in. The title is not saved or sent.
 
-To find your Chrome profiles it reads their names from Chrome's own settings file.
+To find your Chrome profiles it reads their names and Chrome's debugging address from Chrome's own files. It does not read saved passwords or cookies from them.
+
+To find the VS Code window it belongs to, and to see whether its own browser and helper are still running, it looks at the list of running programs. That list is not saved or sent.
 
 ## Where that goes
 
