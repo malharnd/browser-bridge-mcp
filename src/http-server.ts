@@ -12,6 +12,7 @@ import { CONSOLE_GROUPS, CONSOLE_LEVELS, ConsoleGroup, ConsoleLevel, consoleAtLe
 import { centreOf, outsideView, whatIsAt } from './page-scripts';
 import { decodePng, pixelAt } from './png';
 import { leaseBusyError } from './clients';
+import { EVAL_KEEP_MS, LateResults, waitFrom } from './late-results';
 import { clampSteps, interpolate, keyDefinition, modifiersBitmask, SUPPORTED_KEY_NAMES, type Point } from './input';
 import { FRAME_SCALE_NOTE, compensateForZoom, detectZoom, type MetricsProbe, type MetricsRequest } from './emulation';
 import { waitForDocument } from './document-wait';
@@ -50,6 +51,20 @@ export function forwardedKeyNote(kind: TabHost['kind'], key: string, modifiers: 
 export function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
+
+/** What `Runtime.evaluate` answers. */
+interface EvalResult { result: { value?: unknown; description?: string }; exceptionDetails?: unknown }
+
+/** A finished script's answer: its value, or what it threw. */
+const evalAnswer = (r: EvalResult) => r.exceptionDetails ? { ok: false, error: evalErrorText(r) } : { ok: true, data: r.result.value };
+
+/** A script that outlived the wait for it. An error, so that nobody takes it for the script's value. */
+const stillRunning = (evalId: string, waitedMs: number, hint = '') => ({
+	ok: false,
+	evalId,
+	error: `Still running after ${waitedMs / 1000} s. Do not send the script again: it would run a second time. Get its result with browser_eval {evalId: "${evalId}"} (over HTTP: POST /eval/result). `
+		+ `It may run for ${EVAL_KEEP_MS / 60_000} minutes in all, and is lost if the tab closes or loads another page.${hint}`,
+});
 
 /**
  * The message for a `Runtime.evaluate` that threw. A rejected promise (with
@@ -862,6 +877,9 @@ export class BridgeServer {
 		return `(${Math.round(x)}, ${Math.round(y)}) is outside the visible part of the page (${size[0]}×${size[1]} CSS px), so there is nothing there to reach and no input was sent. Scroll it into view, or take a new screenshot and read the position from that.`;
 	}
 
+	/** Scripts still running when the call that sent them stopped waiting. */
+	private lateEvals = new LateResults<EvalResult>();
+
 	/** The document each tab had when its last snapshot was taken: a nodeId means nothing in another one. */
 	private snapshotDocuments = new WeakMap<CDPTab, string>();
 
@@ -1484,24 +1502,51 @@ export class BridgeServer {
 					res.json({ ok: false, error: 'Missing expression' });
 					return;
 				}
+				const wait = waitFrom(req.body.timeoutMs);
+				if (wait.error !== undefined) { res.json({ ok: false, error: wait.error }); return; }
 				const resolved = this.resolveTab(req);
 				if (!resolved.tab) { res.json({ ok: false, error: resolved.error }); return; }
-				const result = await resolved.tab.send('Runtime.evaluate', {
+				const work = resolved.tab.send('Runtime.evaluate', {
 					expression,
 					returnByValue: true,
 					awaitPromise: true,
-				}) as { result: { value?: unknown; description?: string }; exceptionDetails?: unknown };
-				if (result.exceptionDetails) {
-					res.json({ ok: false, error: evalErrorText(result) });
-					return;
-				}
-				res.json({ ok: true, data: result.result.value });
+				}, { timeoutMs: EVAL_KEEP_MS }) as Promise<EvalResult>;
+				// Chrome slows a background tab down once the bridge lets go of it, a
+				// minute after the last call: hold on for as long as the script runs.
+				const { tab } = resolved;
+				const hold = setInterval(() => { if (tab.drawn) tab.keepDrawing().catch(() => undefined); }, tab.drawLingerMs / 2);
+				hold.unref();
+				const letGo = () => clearInterval(hold);
+				work.then(letGo, letGo);
+				const outcome = await this.lateEvals.wait(work, wait.ms, this.clientIdFor(req));
+				if (outcome.done) { res.json(evalAnswer(outcome.value)); return; }
+				const why = await this.notShowing(resolved.tab);
+				res.json(stillRunning(outcome.id, wait.ms, why ? notShowingHint(why) : ''));
 			} catch (err) {
 				// A page that is not showing never runs requestAnimationFrame, so an
 				// expression that waits for a frame times out: say why.
 				const tab = /timed out/.test(errorText(err)) ? this.resolveTab(req).tab : undefined;
 				const why = tab ? await this.notShowing(tab) : undefined;
 				res.json({ ok: false, error: errorText(err) + (why ? notShowingHint(why) : '') });
+			}
+		});
+
+		// The result of a script that outlived its call. No tab guard: the script
+		// was sent already, and only the session that sent it gets the answer.
+		this.app.post('/eval/result', async (req, res) => {
+			try {
+				const wait = waitFrom(req.body.timeoutMs);
+				if (wait.error !== undefined) { res.json({ ok: false, error: wait.error }); return; }
+				const evalId = String(req.body.evalId ?? '');
+				if (!evalId) { res.json({ ok: false, error: 'Missing evalId' }); return; }
+				const outcome = await this.lateEvals.collect(evalId, wait.ms, this.clientIdFor(req));
+				if (!outcome) {
+					res.json({ ok: false, error: `No result is kept under ${evalId}: it was collected already, is more than ${EVAL_KEEP_MS / 60_000} minutes old, or belongs to another session. The script did run, so check the page before you send it again.` });
+					return;
+				}
+				res.json(outcome.done ? evalAnswer(outcome.value) : stillRunning(outcome.id, wait.ms));
+			} catch (err) {
+				res.json({ ok: false, error: errorText(err) });
 			}
 		});
 

@@ -735,9 +735,10 @@ const section = name => console.log(`\n${name}`);
 		eq('recheck: still no helper: refused', profileRecheck(first, r({ chromeProfile: { match, helper: null } })), moved);
 
 		// M4: a chrome-profile call that runs past the request timeout says what to do, not "stop the helper".
-		eq('profiles helper failure: a timeout says Chrome is slow and to ask again',
+		// Never "ask again": a click or a script would happen twice.
+		eq('profiles helper failure: a timeout says Chrome is slow, and to look before repeating the call',
 			profilesHelperFailure('bridge request timed out', true, 'L', 'S', 30000),
-			'Chrome took longer than 30 s to answer (a tab in the profile may be asleep or busy). The profiles helper keeps working on it: ask again.');
+			'Chrome took longer than 30 s to answer (a tab in the profile may be asleep or busy). The call may still finish in Chrome, but its answer is lost: check where the page stands before you repeat it.');
 		eq('profiles helper failure: anything else is as before',
 			profilesHelperFailure('connect ENOENT', false, 'L', 'S', 30000),
 			'the Chrome profiles helper is not reachable (connect ENOENT). See L. If it keeps failing, stop it with S (Chrome stays open); the next call starts a new one.');
@@ -1331,13 +1332,16 @@ const section = name => console.log(`\n${name}`);
 				return { data: 'iVBORstub' };
 			}
 			if (method === 'Runtime.evaluate' && params?.expression === 'document.visibilityState') return { result: { value: page.visibility } };
+			if (method === 'Runtime.evaluate' && params?.expression === 'slow') return sleep(400).then(() => ({ result: { value: 'done' } }));
 			if (method === 'Runtime.evaluate' && page.evalTimesOut) throw new Error('CDP request timed out after 30000ms: Runtime.evaluate');
 			return { result: { value: undefined } };
 		},
 		async refreshTitle() {},
 		// As a tab the bridge could not have Chrome draw.
 		drawn: false,
-		async keepDrawing() { return this.drawn; },
+		drawLingerMs: 100,
+		held: 0,
+		async keepDrawing() { this.held++; return this.drawn; },
 	};
 	manager['tabs'].set(stub.tabId, stub);
 	await core.ensureSocketsDir();
@@ -1373,6 +1377,15 @@ const section = name => console.log(`\n${name}`);
 		const after = await call('GET', '/screenshot?tabId=tab-stub');
 		eq('a showing tab keeps waiting past the check, and the late answer earlier broke nothing', [after.ok, after.data], [true, 'iVBORstub']);
 
+		stub.drawn = true;
+		const slow = await call('POST', '/eval', { expression: 'slow', tabId: 'tab-stub', timeoutMs: 100 });
+		const before = stub.held;
+		const collected = await call('POST', '/eval/result', { evalId: slow.evalId });
+		const during = stub.held;
+		await sleep(200);
+		eq('a script that outlives its call: its tab is kept drawn until it is done, no longer', [slow.ok, collected.data, during - before >= 3, stub.held], [false, 'done', true, during]);
+		stub.drawn = false;
+
 		page.evalTimesOut = true;
 		page.visibility = 'hidden';
 		const evaluated = await call('POST', '/eval', { expression: 'new Promise(r => requestAnimationFrame(r))', tabId: 'tab-stub' });
@@ -1384,6 +1397,33 @@ const section = name => console.log(`\n${name}`);
 		manager['tabs'].delete(stub.tabId);
 		await server.stop();
 	}
+}
+
+// ------------------------------------------------------------------ late results
+{
+	section('late results of a script');
+	const sleep = ms => new Promise(r => setTimeout(r, ms));
+	const { LateResults, waitFrom, MAX_EVAL_WAIT_MS } = await load('src/late-results.ts');
+	eq('how long to wait: 30 s, or what was asked', [waitFrom(undefined), waitFrom(1500), waitFrom(MAX_EVAL_WAIT_MS)], [{ ms: 30000 }, { ms: 1500 }, { ms: 120000 }]);
+	const refused = 'timeoutMs must be a number of milliseconds from 100 to 120000.';
+	eq('anything else is refused', [0, 99, 120001, '5000', NaN, null].map(v => waitFrom(v).error), Array(6).fill(refused));
+
+	const late = new LateResults({ keepMs: 150, max: 2 });
+	const after = (ms, value) => sleep(ms).then(() => value);
+	eq('done in time: the value, and nothing kept', [await late.wait(after(5, 'v'), 1000, 'a'), late.size], [{ done: true, value: 'v' }, 0]);
+	const slow = await late.wait(after(80, 'late'), 10, 'a');
+	eq('not done: an id', [slow.done, typeof slow.id, late.size], [false, 'string', 1]);
+	eq('another session cannot collect it', await late.collect(slow.id, 10, 'b'), undefined);
+	eq('collected too early: still that id', await late.collect(slow.id, 10, 'a'), { done: false, id: slow.id });
+	eq('collected: the value, once', [await late.collect(slow.id, 1000, 'a'), await late.collect(slow.id, 10, 'a')], [{ done: true, value: 'late' }, undefined]);
+	const failing = await late.wait(sleep(30).then(() => { throw new Error('page gone'); }), 5, 'a');
+	await sleep(60);
+	eq('a failure is kept too, and never an unhandled rejection', await late.collect(failing.id, 10, 'a').catch(e => e.message), 'page gone');
+	const unclaimed = await late.wait(after(20, 'x'), 5, 'a');
+	await sleep(300);
+	eq('nobody came for it: dropped', [await late.collect(unclaimed.id, 10, 'a'), late.size], [undefined, 0]);
+	const [one, two, three] = [await late.wait(after(1000), 1, 'a'), await late.wait(after(20, '2'), 1, 'a'), (await sleep(40), await late.wait(after(1000), 1, 'a'))];
+	eq('full: a finished one makes room before one still running', [await late.collect(two.id, 1, 'a'), (await late.collect(one.id, 1, 'a'))?.done, (await late.collect(three.id, 1, 'a'))?.done], [undefined, false, false]);
 }
 
 // ------------------------------------------------------------------ platform

@@ -12,6 +12,7 @@ import {
 	ancestors, describeEndpoint, foreignWindowNote, helperVersionWarning, isInsideWorkspace, pinsSession, profileNote, profileRecheck,
 	profilesHelperFailure, readInstances, readProfilesHelper, readStandalone, resolveTarget, runsUnderVscode, standaloneNote,
 } from './instances';
+import { EVAL_WAIT_MS, MAX_EVAL_WAIT_MS, MIN_EVAL_WAIT_MS } from './late-results';
 import type { Resolution, StandaloneInfo } from './instances';
 import { defaultDownloadPath, outputRoot } from './output-root';
 import { findBrowser, missingBrowserMessage } from './standalone/browser-path';
@@ -233,7 +234,7 @@ class RequestTimeout extends Error {}
 /** The profiles helper serves only sessions bound to a profile: it says which, on every request. */
 const profileHeaders = (profile: string | undefined): Record<string, string> => profile ? { [PROFILE_HEADER]: encodeProfileHeader(profile) } : {};
 
-function requestOne(endpoint: { socketPath?: string; port?: number }, urlPath: string, method: string, body?: string, profile?: string): Promise<string> {
+function requestOne(endpoint: { socketPath?: string; port?: number }, urlPath: string, method: string, body?: string, profile?: string, timeout = REQUEST_TIMEOUT_MS): Promise<string> {
 	// Sent on every request, body or not: reads need it too, so the bridge can
 	// tell this session's tabId-less GETs apart from another session's.
 	const headers: http.OutgoingHttpHeaders = { ...CLIENT_HEADERS, ...profileHeaders(profile) };
@@ -245,8 +246,8 @@ function requestOne(endpoint: { socketPath?: string; port?: number }, urlPath: s
 	// connection to a bridge that has since died fails as `socket hang up`, as
 	// if the request had been lost midway, instead of `ENOENT`, nothing listening.
 	const options: http.RequestOptions = endpoint.socketPath
-		? { socketPath: endpoint.socketPath, path: urlPath, method, timeout: REQUEST_TIMEOUT_MS, headers, agent: false }
-		: { host: '127.0.0.1', port: endpoint.port, path: urlPath, method, timeout: REQUEST_TIMEOUT_MS, headers, agent: false };
+		? { socketPath: endpoint.socketPath, path: urlPath, method, timeout, headers, agent: false }
+		: { host: '127.0.0.1', port: endpoint.port, path: urlPath, method, timeout, headers, agent: false };
 	return new Promise((resolve, reject) => {
 		const req = http.request(options, res => {
 			let data = '';
@@ -272,12 +273,12 @@ function requestOne(endpoint: { socketPath?: string; port?: number }, urlPath: s
  * Try each of the target's endpoints in order; report the first success,
  * which also pins the session to its backend unless it was `/status`.
  */
-async function sendTo(target: Resolution, urlPath: string, method: string, body?: string): Promise<string> {
+async function sendTo(target: Resolution, urlPath: string, method: string, body?: string, timeout?: number): Promise<string> {
 	let lastError: unknown;
 	lastResolution = target;
 	for (const endpoint of target.endpoints) {
 		try {
-			const response = await requestOne(endpoint, urlPath, method, body, target.profile?.name);
+			const response = await requestOne(endpoint, urlPath, method, body, target.profile?.name, timeout);
 			lastResolution = { ...target, used: endpoint };
 			if (pinsSession(urlPath)) {
 				pinned = target.backend;
@@ -292,7 +293,7 @@ async function sendTo(target: Resolution, urlPath: string, method: string, body?
 }
 
 /** Send to the resolved target, starting the standalone helper first when it is not running. */
-async function httpRequest(urlPath: string, method: string, body?: string): Promise<string> {
+async function httpRequest(urlPath: string, method: string, body?: string, timeout?: number): Promise<string> {
 	let target = await resolveBridge();
 	lastResolution = target;
 	// A profile that cannot be used fails the call, whatever else could answer it.
@@ -306,7 +307,7 @@ async function httpRequest(urlPath: string, method: string, body?: string): Prom
 		if (moved) throw new SetupError(moved);
 	}
 	try {
-		return await sendTo(target, urlPath, method, body);
+		return await sendTo(target, urlPath, method, body, timeout);
 	} catch (err) {
 		if (target.backend === 'chrome-profile' && refused(err)) {
 			// A stale registration, as for the standalone helper: start one and retry once, on the same profile.
@@ -314,24 +315,24 @@ async function httpRequest(urlPath: string, method: string, body?: string): Prom
 			const retry = await resolveBridge();
 			const moved = profileRecheck(target, retry);
 			if (moved) throw new SetupError(moved);
-			return await sendTo(retry, urlPath, method, body);
+			return await sendTo(retry, urlPath, method, body, timeout);
 		}
 		if (target.backend !== 'standalone' || !refused(err)) throw err;
 		// `helper.json` named a live pid, but nothing listens: the helper was
 		// killed and its pid reused, or it is exiting. Start one and retry once.
 		// Still the standalone browser, so not a switch.
 		await startHelper(readStandalone(HOME));
-		return await sendTo(await resolveBridge(), urlPath, method, body);
+		return await sendTo(await resolveBridge(), urlPath, method, body, timeout);
 	}
 }
 
 const BACKEND_NAMES: Record<Resolution['backend'], string> = { vscode: 'VS Code', standalone: 'standalone', 'chrome-profile': 'Chrome profile' };
 
-async function bridgeFetch(urlPath: string, init?: { method?: string; body?: string }): Promise<{ ok: boolean; data?: unknown; error?: string; image?: ImageInfo }> {
+async function bridgeFetch(urlPath: string, init?: { method?: string; body?: string; timeout?: number }): Promise<{ ok: boolean; data?: unknown; error?: string; image?: ImageInfo }> {
 	// Before the request, which pins the session when it is the first to succeed.
 	const stuckTo = pinned;
 	try {
-		const text = await httpRequest(urlPath, init?.method ?? 'GET', init?.body);
+		const text = await httpRequest(urlPath, init?.method ?? 'GET', init?.body, init?.timeout);
 		const parsed = JSON.parse(text) as { ok: boolean; data?: unknown; error?: string; image?: ImageInfo; notice?: unknown };
 		if (typeof parsed.notice === 'string' && parsed.notice) pendingNotices.push(parsed.notice);
 		return parsed;
@@ -341,7 +342,7 @@ async function bridgeFetch(urlPath: string, init?: { method?: string; body?: str
 		// A helper that hangs keeps failing every call until it is stopped: say how.
 		// Never VS Code or the standalone browser: say what is wrong with the profiles helper.
 		if (lastResolution?.backend === 'chrome-profile') {
-			return { ok: false, error: profilesHelperFailure(detail, err instanceof RequestTimeout, PROFILES_LOG, PROFILES_HELPER_STOP, REQUEST_TIMEOUT_MS) };
+			return { ok: false, error: profilesHelperFailure(detail, err instanceof RequestTimeout, PROFILES_LOG, PROFILES_HELPER_STOP, init?.timeout ?? REQUEST_TIMEOUT_MS) };
 		}
 		const recover = `See ${HELPER_LOG}. If it keeps failing, stop the helper with ${HELPER_STOP} (this closes its browser window); the next call starts a new one.`;
 		if (stuckTo) {
@@ -355,8 +356,8 @@ async function bridgeFetch(urlPath: string, init?: { method?: string; body?: str
 	}
 }
 
-async function bridgePost(urlPath: string, body: Record<string, unknown>) {
-	return bridgeFetch(urlPath, { method: 'POST', body: JSON.stringify(body) });
+async function bridgePost(urlPath: string, body: Record<string, unknown>, timeout?: number) {
+	return bridgeFetch(urlPath, { method: 'POST', body: JSON.stringify(body), timeout });
 }
 
 /**
@@ -549,12 +550,21 @@ server.tool(
 // Eval
 server.tool(
 	'browser_eval',
-	'Run a JS expression in the page and return its value. Fastest way to read specific data (title, element text, form values, etc.). Prefer this over browser_dom or browser_screenshot for most read tasks. WARNING: runs arbitrary code — do not pass untrusted input.',
+	'Run a JS expression in the page and return its value. Fastest way to read specific data (title, element text, form values, etc.). Prefer this over browser_dom or browser_screenshot for most read tasks. WARNING: runs arbitrary code — do not pass untrusted input. Waits for a promise the expression returns, 30 s unless you give timeoutMs. A script that takes longer goes on in the page: the error then has an evalId, and calling again with only that evalId gets the result without running the script twice.',
 	{
-		expression: z.string().describe('JavaScript expression to evaluate. Keep it small; return structured data for the AI to consume. NOTE: reading pixels back from a WebGL canvas (toDataURL/drawImage/readPixels) returns black unless the context set preserveDrawingBuffer — use browser_pixel for on-screen colours.'),
+		expression: z.string().optional().describe('JavaScript expression to evaluate. Needed unless you pass evalId. Keep it small; return structured data for the AI to consume. NOTE: reading pixels back from a WebGL canvas (toDataURL/drawImage/readPixels) returns black unless the context set preserveDrawingBuffer — use browser_pixel for on-screen colours.'),
+		timeoutMs: z.number().min(MIN_EVAL_WAIT_MS).max(MAX_EVAL_WAIT_MS).optional().describe('How long this call waits for the result, in ms: 100 to 120000, default 30000. For a script you know is slow. Your app may stop waiting for a tool sooner than that.'),
+		evalId: z.string().optional().describe('Get the result of an earlier script that was still running, by the evalId its error gave. Pass it without expression.'),
 		tabId: z.string().optional().describe(tabIdDescription),
 	},
-	async ({ expression, tabId }) => toMcpResult(await bridgePost('/eval', { expression, tabId })),
+	async ({ expression, timeoutMs, evalId, tabId }) => {
+		if (!expression === !evalId) return toMcpResult({ ok: false, error: 'Pass either expression, to run a script, or evalId, to get the result of one still running.' });
+		// Longer than the bridge itself waits, so that its answer, with the evalId, gets here.
+		const timeout = (timeoutMs ?? EVAL_WAIT_MS) + 5000;
+		return toMcpResult(evalId
+			? await bridgePost('/eval/result', { evalId, timeoutMs }, timeout)
+			: await bridgePost('/eval', { expression, timeoutMs, tabId }, timeout));
+	},
 );
 
 // Click

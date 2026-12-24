@@ -27020,7 +27020,7 @@ function profileRecheck(first, again) {
 }
 function profilesHelperFailure(detail, timedOut, logPath, stopCommand, timeoutMs) {
   if (timedOut) {
-    return `Chrome took longer than ${timeoutMs / 1e3} s to answer (a tab in the profile may be asleep or busy). The profiles helper keeps working on it: ask again.`;
+    return `Chrome took longer than ${timeoutMs / 1e3} s to answer (a tab in the profile may be asleep or busy). The call may still finish in Chrome, but its answer is lost: check where the page stands before you repeat it.`;
   }
   return `the Chrome profiles helper is not reachable (${detail}). See ${logPath}. If it keeps failing, stop it with ${stopCommand} (Chrome stays open); the next call starts a new one.`;
 }
@@ -27028,6 +27028,11 @@ function helperVersionWarning(serverVersion, helperVersion, stopCommand) {
   if (!helperVersion || helperVersion === serverVersion) return null;
   return `The standalone helper that is running is version ${helperVersion}, but this MCP server is version ${serverVersion}. The helper keeps running the old build until it exits: stop it with ${stopCommand}, and the next call starts the current one. Stopping it closes its browser window.`;
 }
+
+// src/late-results.ts
+var EVAL_WAIT_MS = 3e4;
+var MAX_EVAL_WAIT_MS = 12e4;
+var MIN_EVAL_WAIT_MS = 100;
 
 // src/output-root.ts
 import * as path3 from "path";
@@ -27459,13 +27464,13 @@ var REQUEST_TIMEOUT_MS = 3e4;
 var RequestTimeout = class extends Error {
 };
 var profileHeaders = (profile) => profile ? { [PROFILE_HEADER]: encodeProfileHeader(profile) } : {};
-function requestOne(endpoint, urlPath, method, body, profile) {
+function requestOne(endpoint, urlPath, method, body, profile, timeout = REQUEST_TIMEOUT_MS) {
   const headers = { ...CLIENT_HEADERS, ...profileHeaders(profile) };
   if (body) {
     headers["Content-Type"] = "application/json";
     headers["Content-Length"] = Buffer.byteLength(body);
   }
-  const options = endpoint.socketPath ? { socketPath: endpoint.socketPath, path: urlPath, method, timeout: REQUEST_TIMEOUT_MS, headers, agent: false } : { host: "127.0.0.1", port: endpoint.port, path: urlPath, method, timeout: REQUEST_TIMEOUT_MS, headers, agent: false };
+  const options = endpoint.socketPath ? { socketPath: endpoint.socketPath, path: urlPath, method, timeout, headers, agent: false } : { host: "127.0.0.1", port: endpoint.port, path: urlPath, method, timeout, headers, agent: false };
   return new Promise((resolve3, reject) => {
     const req = http.request(options, (res) => {
       let data = "";
@@ -27487,12 +27492,12 @@ function requestOne(endpoint, urlPath, method, body, profile) {
     req.end();
   });
 }
-async function sendTo(target, urlPath, method, body) {
+async function sendTo(target, urlPath, method, body, timeout) {
   let lastError;
   lastResolution = target;
   for (const endpoint of target.endpoints) {
     try {
-      const response = await requestOne(endpoint, urlPath, method, body, target.profile?.name);
+      const response = await requestOne(endpoint, urlPath, method, body, target.profile?.name, timeout);
       lastResolution = { ...target, used: endpoint };
       if (pinsSession(urlPath)) {
         pinned = target.backend;
@@ -27505,7 +27510,7 @@ async function sendTo(target, urlPath, method, body) {
   }
   throw lastError ?? new Error("No reachable bridge endpoint");
 }
-async function httpRequest(urlPath, method, body) {
+async function httpRequest(urlPath, method, body, timeout) {
   let target = await resolveBridge();
   lastResolution = target;
   if (target.profileError) throw new SetupError(target.profileError);
@@ -27517,25 +27522,25 @@ async function httpRequest(urlPath, method, body) {
     if (moved) throw new SetupError(moved);
   }
   try {
-    return await sendTo(target, urlPath, method, body);
+    return await sendTo(target, urlPath, method, body, timeout);
   } catch (err) {
     if (target.backend === "chrome-profile" && refused(err)) {
       await startProfilesHelper(readProfilesHelper(HOME));
       const retry = await resolveBridge();
       const moved = profileRecheck(target, retry);
       if (moved) throw new SetupError(moved);
-      return await sendTo(retry, urlPath, method, body);
+      return await sendTo(retry, urlPath, method, body, timeout);
     }
     if (target.backend !== "standalone" || !refused(err)) throw err;
     await startHelper(readStandalone(HOME));
-    return await sendTo(await resolveBridge(), urlPath, method, body);
+    return await sendTo(await resolveBridge(), urlPath, method, body, timeout);
   }
 }
 var BACKEND_NAMES = { vscode: "VS Code", standalone: "standalone", "chrome-profile": "Chrome profile" };
 async function bridgeFetch(urlPath, init) {
   const stuckTo = pinned;
   try {
-    const text = await httpRequest(urlPath, init?.method ?? "GET", init?.body);
+    const text = await httpRequest(urlPath, init?.method ?? "GET", init?.body, init?.timeout);
     const parsed = JSON.parse(text);
     if (typeof parsed.notice === "string" && parsed.notice) pendingNotices.push(parsed.notice);
     return parsed;
@@ -27543,7 +27548,7 @@ async function bridgeFetch(urlPath, init) {
     if (err instanceof SetupError) return { ok: false, error: err.message };
     const detail = err instanceof Error ? err.message : String(err);
     if (lastResolution?.backend === "chrome-profile") {
-      return { ok: false, error: profilesHelperFailure(detail, err instanceof RequestTimeout, PROFILES_LOG, PROFILES_HELPER_STOP, REQUEST_TIMEOUT_MS) };
+      return { ok: false, error: profilesHelperFailure(detail, err instanceof RequestTimeout, PROFILES_LOG, PROFILES_HELPER_STOP, init?.timeout ?? REQUEST_TIMEOUT_MS) };
     }
     const recover = `See ${HELPER_LOG}. If it keeps failing, stop the helper with ${HELPER_STOP} (this closes its browser window); the next call starts a new one.`;
     if (stuckTo) {
@@ -27556,8 +27561,8 @@ async function bridgeFetch(urlPath, init) {
     return { ok: false, error: `Browser Bridge MCP is not reachable (${detail}). Make sure VS Code is running with the extension active.` };
   }
 }
-async function bridgePost(urlPath, body) {
-  return bridgeFetch(urlPath, { method: "POST", body: JSON.stringify(body) });
+async function bridgePost(urlPath, body, timeout) {
+  return bridgeFetch(urlPath, { method: "POST", body: JSON.stringify(body), timeout });
 }
 var pendingNotices = [];
 var asNote = (text) => `${text}
@@ -27687,12 +27692,18 @@ server.tool(
 );
 server.tool(
   "browser_eval",
-  "Run a JS expression in the page and return its value. Fastest way to read specific data (title, element text, form values, etc.). Prefer this over browser_dom or browser_screenshot for most read tasks. WARNING: runs arbitrary code \u2014 do not pass untrusted input.",
+  "Run a JS expression in the page and return its value. Fastest way to read specific data (title, element text, form values, etc.). Prefer this over browser_dom or browser_screenshot for most read tasks. WARNING: runs arbitrary code \u2014 do not pass untrusted input. Waits for a promise the expression returns, 30 s unless you give timeoutMs. A script that takes longer goes on in the page: the error then has an evalId, and calling again with only that evalId gets the result without running the script twice.",
   {
-    expression: external_exports.string().describe("JavaScript expression to evaluate. Keep it small; return structured data for the AI to consume. NOTE: reading pixels back from a WebGL canvas (toDataURL/drawImage/readPixels) returns black unless the context set preserveDrawingBuffer \u2014 use browser_pixel for on-screen colours."),
+    expression: external_exports.string().optional().describe("JavaScript expression to evaluate. Needed unless you pass evalId. Keep it small; return structured data for the AI to consume. NOTE: reading pixels back from a WebGL canvas (toDataURL/drawImage/readPixels) returns black unless the context set preserveDrawingBuffer \u2014 use browser_pixel for on-screen colours."),
+    timeoutMs: external_exports.number().min(MIN_EVAL_WAIT_MS).max(MAX_EVAL_WAIT_MS).optional().describe("How long this call waits for the result, in ms: 100 to 120000, default 30000. For a script you know is slow. Your app may stop waiting for a tool sooner than that."),
+    evalId: external_exports.string().optional().describe("Get the result of an earlier script that was still running, by the evalId its error gave. Pass it without expression."),
     tabId: external_exports.string().optional().describe(tabIdDescription)
   },
-  async ({ expression, tabId }) => toMcpResult(await bridgePost("/eval", { expression, tabId }))
+  async ({ expression, timeoutMs, evalId, tabId }) => {
+    if (!expression === !evalId) return toMcpResult({ ok: false, error: "Pass either expression, to run a script, or evalId, to get the result of one still running." });
+    const timeout = (timeoutMs ?? EVAL_WAIT_MS) + 5e3;
+    return toMcpResult(evalId ? await bridgePost("/eval/result", { evalId, timeoutMs }, timeout) : await bridgePost("/eval", { expression, timeoutMs, tabId }, timeout));
+  }
 );
 server.tool(
   "browser_click",

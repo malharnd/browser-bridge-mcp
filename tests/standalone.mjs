@@ -968,6 +968,17 @@ const chrome = await load('src/standalone/chrome-process.ts');
 				return false;
 			};
 			await poll(async () => await evalIn('window.frameReady === true'), 5000);
+			// A script that outlives its wait: it runs once, and its result can still be had.
+			const slow = await call(socketPath, 'POST', '/eval', { tabId, timeoutMs: 300, expression: 'window.runs = (window.runs || 0) + 1; new Promise(r => setTimeout(() => r({ runs }), 1500))' });
+			eq('eval past its timeoutMs: says it still runs, not to send it again, and how to get the result',
+				[slow.ok, slow.error?.startsWith('Still running after 0.3 s.'), /Do not send the script again/.test(slow.error ?? ''), slow.error?.includes(slow.evalId)], [false, true, true, true]);
+			eq('the page answers meanwhile', await evalIn('1 + 1'), 2);
+			eq('/eval/result: the value, from the one run', await call(socketPath, 'POST', '/eval/result', { evalId: slow.evalId }), { ok: true, data: { runs: 1 } });
+			eq('a second time: gone', /No result is kept under/.test((await call(socketPath, 'POST', '/eval/result', { evalId: slow.evalId })).error ?? ''), true);
+			const threw = await call(socketPath, 'POST', '/eval', { tabId, timeoutMs: 100, expression: 'new Promise((_, no) => setTimeout(() => no(new Error("later")), 400))' });
+			eq('a script that throws later says so', /later/.test((await call(socketPath, 'POST', '/eval/result', { evalId: threw.evalId })).error ?? ''), true);
+			eq('a timeoutMs out of range is refused before anything runs', [(await call(socketPath, 'POST', '/eval', { tabId, timeoutMs: 999999, expression: 'window.runs = 99' })).error, await evalIn('runs')],
+				['timeoutMs must be a number of milliseconds from 100 to 120000.', 1]);
 			const hovered = await call(socketPath, 'POST', '/hover', { selector: '#h', tabId });
 			eq('hover: the :hover style applies, and nothing was pressed', [hovered.ok, await evalIn('getComputedStyle(document.querySelector("#h")).color'), await evalIn('String(getSelection())')], [true, 'rgb(255, 0, 0)', '']);
 			const both = await call(socketPath, 'POST', '/hover', { selector: '#h', x: 1, y: 1, tabId });

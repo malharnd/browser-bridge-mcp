@@ -646,11 +646,12 @@ export function profileRecheck(first: Resolution, again: Resolution): string | n
 /**
  * A chrome-profile call that failed in transport. One that ran past the
  * request timeout is Chrome being slow (an asleep or busy tab), not a broken
- * helper: the helper carries on, so the next call may well work.
+ * helper. The call may still take effect, so never say to just send it again:
+ * a click or a script would happen twice.
  */
 export function profilesHelperFailure(detail: string, timedOut: boolean, logPath: string, stopCommand: string, timeoutMs: number): string {
 	if (timedOut) {
-		return `Chrome took longer than ${timeoutMs / 1000} s to answer (a tab in the profile may be asleep or busy). The profiles helper keeps working on it: ask again.`;
+		return `Chrome took longer than ${timeoutMs / 1000} s to answer (a tab in the profile may be asleep or busy). The call may still finish in Chrome, but its answer is lost: check where the page stands before you repeat it.`;
 	}
 	return `the Chrome profiles helper is not reachable (${detail}). See ${logPath}. If it keeps failing, stop it with ${stopCommand} (Chrome stays open); the next call starts a new one.`;
 }

@@ -2236,7 +2236,7 @@ var require_websocket = __commonJS({
     var http2 = __require("http");
     var net2 = __require("net");
     var tls = __require("tls");
-    var { randomBytes: randomBytes5, createHash: createHash2 } = __require("crypto");
+    var { randomBytes: randomBytes6, createHash: createHash2 } = __require("crypto");
     var { Duplex, Readable } = __require("stream");
     var { URL: URL2 } = __require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -2766,7 +2766,7 @@ var require_websocket = __commonJS({
         }
       }
       const defaultPort = isSecure ? 443 : 80;
-      const key = randomBytes5(16).toString("base64");
+      const key = randomBytes6(16).toString("base64");
       const request2 = isSecure ? https.request : http2.request;
       const protocolSet = /* @__PURE__ */ new Set();
       let perMessageDeflate;
@@ -23652,14 +23652,14 @@ var require_etag = __commonJS({
   "node_modules/etag/index.js"(exports, module) {
     "use strict";
     module.exports = etag;
-    var crypto5 = __require("crypto");
+    var crypto6 = __require("crypto");
     var Stats = __require("fs").Stats;
     var toString = Object.prototype.toString;
     function entitytag(entity) {
       if (entity.length === 0) {
         return '"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk"';
       }
-      var hash = crypto5.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
+      var hash = crypto6.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
       var len = typeof entity === "string" ? Buffer.byteLength(entity, "utf8") : entity.length;
       return '"' + len.toString(16) + "-" + hash + '"';
     }
@@ -26551,11 +26551,11 @@ var require_request = __commonJS({
 // node_modules/cookie-signature/index.js
 var require_cookie_signature = __commonJS({
   "node_modules/cookie-signature/index.js"(exports) {
-    var crypto5 = __require("crypto");
+    var crypto6 = __require("crypto");
     exports.sign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Cookie value must be provided as a string.");
       if (null == secret) throw new TypeError("Secret key must be provided.");
-      return val + "." + crypto5.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
+      return val + "." + crypto6.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
     };
     exports.unsign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Signed cookie string must be provided.");
@@ -26564,7 +26564,7 @@ var require_cookie_signature = __commonJS({
       return sha1(mac) == sha1(val) ? str : false;
     };
     function sha1(str) {
-      return crypto5.createHash("sha1").update(str).digest("hex");
+      return crypto6.createHash("sha1").update(str).digest("hex");
     }
   }
 });
@@ -29931,6 +29931,79 @@ function pixelAt(image, x, y) {
   return { r, g, b, a, hex };
 }
 
+// src/late-results.ts
+import * as crypto2 from "crypto";
+var EVAL_WAIT_MS = 3e4;
+var MAX_EVAL_WAIT_MS = 12e4;
+var MIN_EVAL_WAIT_MS = 100;
+var EVAL_KEEP_MS = 3e5;
+var MAX_KEPT = 20;
+function waitFrom(timeoutMs) {
+  if (timeoutMs === void 0) return { ms: EVAL_WAIT_MS };
+  if (typeof timeoutMs !== "number" || !(timeoutMs >= MIN_EVAL_WAIT_MS && timeoutMs <= MAX_EVAL_WAIT_MS)) {
+    return { error: `timeoutMs must be a number of milliseconds from ${MIN_EVAL_WAIT_MS} to ${MAX_EVAL_WAIT_MS}.` };
+  }
+  return { ms: timeoutMs };
+}
+var LateResults = class {
+  constructor(o = { keepMs: EVAL_KEEP_MS, max: MAX_KEPT }) {
+    this.o = o;
+  }
+  o;
+  kept = /* @__PURE__ */ new Map();
+  get size() {
+    return this.kept.size;
+  }
+  /** Wait up to `ms` for `work`. When it takes longer, keep it for `owner` (a session) under an id. Rejects when `work` does in time. */
+  async wait(work, ms, owner) {
+    const value = await this.within(work, ms);
+    if (value) return value;
+    this.makeRoom();
+    const id = `eval-${crypto2.randomBytes(6).toString("hex")}`;
+    const entry = { work, owner, settled: false };
+    this.kept.set(id, entry);
+    const settle = () => {
+      entry.settled = true;
+      setTimeout(() => this.kept.delete(id), this.o.keepMs).unref();
+    };
+    work.then(settle, settle);
+    return { done: false, id };
+  }
+  /** Wait again for a kept result, which is handed over once. Undefined when `owner` has none by that id. Rejects when the work failed. */
+  async collect(id, ms, owner) {
+    const entry = this.kept.get(id);
+    if (!entry || entry.owner !== owner) return void 0;
+    try {
+      const value = await this.within(entry.work, ms);
+      if (!value) return { done: false, id };
+      this.kept.delete(id);
+      return value;
+    } catch (err) {
+      this.kept.delete(id);
+      throw err;
+    }
+  }
+  async within(work, ms) {
+    let timer;
+    try {
+      return await Promise.race([
+        work.then((value) => ({ done: true, value })),
+        new Promise((resolve3) => {
+          timer = setTimeout(() => resolve3(void 0), ms);
+        })
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  /** Full: the oldest finished one goes, or the oldest of all. */
+  makeRoom() {
+    if (this.kept.size < this.o.max) return;
+    const finished = [...this.kept].find(([, e]) => e.settled);
+    this.kept.delete((finished ?? [...this.kept][0])[0]);
+  }
+};
+
 // src/input.ts
 var NAMED_KEYS = {
   Escape: { code: "Escape", vk: 27 },
@@ -30048,6 +30121,12 @@ function forwardedKeyNote(kind, key, modifiers) {
 function errorText(err) {
   return err instanceof Error ? err.message : String(err);
 }
+var evalAnswer = (r) => r.exceptionDetails ? { ok: false, error: evalErrorText(r) } : { ok: true, data: r.result.value };
+var stillRunning = (evalId, waitedMs, hint = "") => ({
+  ok: false,
+  evalId,
+  error: `Still running after ${waitedMs / 1e3} s. Do not send the script again: it would run a second time. Get its result with browser_eval {evalId: "${evalId}"} (over HTTP: POST /eval/result). It may run for ${EVAL_KEEP_MS / 6e4} minutes in all, and is lost if the tab closes or loads another page.${hint}`
+});
 function evalErrorText(result) {
   const text = exceptionToConsoleEntry({ exceptionDetails: result.exceptionDetails ?? {} }, 0).text;
   return text || result.result?.description || "Evaluation error";
@@ -30625,6 +30704,8 @@ var BridgeServer = class {
     if (!Array.isArray(size)) return void 0;
     return `(${Math.round(x)}, ${Math.round(y)}) is outside the visible part of the page (${size[0]}\xD7${size[1]} CSS px), so there is nothing there to reach and no input was sent. Scroll it into view, or take a new screenshot and read the position from that.`;
   }
+  /** Scripts still running when the call that sent them stopped waiting. */
+  lateEvals = new LateResults();
   /** The document each tab had when its last snapshot was taken: a nodeId means nothing in another one. */
   snapshotDocuments = /* @__PURE__ */ new WeakMap();
   /** The id of a tab's current document; empty when the browser does not say. */
@@ -31174,25 +31255,61 @@ var BridgeServer = class {
           res.json({ ok: false, error: "Missing expression" });
           return;
         }
+        const wait = waitFrom(req.body.timeoutMs);
+        if (wait.error !== void 0) {
+          res.json({ ok: false, error: wait.error });
+          return;
+        }
         const resolved = this.resolveTab(req);
         if (!resolved.tab) {
           res.json({ ok: false, error: resolved.error });
           return;
         }
-        const result = await resolved.tab.send("Runtime.evaluate", {
+        const work = resolved.tab.send("Runtime.evaluate", {
           expression,
           returnByValue: true,
           awaitPromise: true
-        });
-        if (result.exceptionDetails) {
-          res.json({ ok: false, error: evalErrorText(result) });
+        }, { timeoutMs: EVAL_KEEP_MS });
+        const { tab } = resolved;
+        const hold = setInterval(() => {
+          if (tab.drawn) tab.keepDrawing().catch(() => void 0);
+        }, tab.drawLingerMs / 2);
+        hold.unref();
+        const letGo = () => clearInterval(hold);
+        work.then(letGo, letGo);
+        const outcome = await this.lateEvals.wait(work, wait.ms, this.clientIdFor(req));
+        if (outcome.done) {
+          res.json(evalAnswer(outcome.value));
           return;
         }
-        res.json({ ok: true, data: result.result.value });
+        const why = await this.notShowing(resolved.tab);
+        res.json(stillRunning(outcome.id, wait.ms, why ? notShowingHint(why) : ""));
       } catch (err) {
         const tab = /timed out/.test(errorText(err)) ? this.resolveTab(req).tab : void 0;
         const why = tab ? await this.notShowing(tab) : void 0;
         res.json({ ok: false, error: errorText(err) + (why ? notShowingHint(why) : "") });
+      }
+    });
+    this.app.post("/eval/result", async (req, res) => {
+      try {
+        const wait = waitFrom(req.body.timeoutMs);
+        if (wait.error !== void 0) {
+          res.json({ ok: false, error: wait.error });
+          return;
+        }
+        const evalId = String(req.body.evalId ?? "");
+        if (!evalId) {
+          res.json({ ok: false, error: "Missing evalId" });
+          return;
+        }
+        const outcome = await this.lateEvals.collect(evalId, wait.ms, this.clientIdFor(req));
+        if (!outcome) {
+          res.json({ ok: false, error: `No result is kept under ${evalId}: it was collected already, is more than ${EVAL_KEEP_MS / 6e4} minutes old, or belongs to another session. The script did run, so check the page before you send it again.` });
+          return;
+        }
+        res.json(outcome.done ? evalAnswer(outcome.value) : stillRunning(outcome.id, wait.ms));
+      } catch (err) {
+        res.json({ ok: false, error: errorText(err) });
       }
     });
     this.app.post("/click", existingTab, quick, controls, painted, async (req, res) => {
@@ -32261,7 +32378,7 @@ var BridgeServer = class {
 };
 
 // src/socket-path.ts
-import * as crypto2 from "crypto";
+import * as crypto3 from "crypto";
 import * as fs2 from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -32271,18 +32388,18 @@ function socketsDir(home = DEFAULT_HOME) {
 }
 function socketPathFor(id, home = DEFAULT_HOME) {
   if (process.platform === "win32") {
-    const scope = home === DEFAULT_HOME ? "" : `-${crypto2.createHash("sha256").update(home).digest("hex").slice(0, 12)}`;
+    const scope = home === DEFAULT_HOME ? "" : `-${crypto3.createHash("sha256").update(home).digest("hex").slice(0, 12)}`;
     return `\\\\.\\pipe\\browser-bridge-mcp-${id}${scope}`;
   }
   return path.join(socketsDir(home), `${id}.sock`);
 }
 function standaloneSocketPath(home = DEFAULT_HOME) {
   const fixed = socketPathFor("standalone", home);
-  return process.platform === "win32" ? `${fixed}-${crypto2.randomBytes(8).toString("hex")}` : fixed;
+  return process.platform === "win32" ? `${fixed}-${crypto3.randomBytes(8).toString("hex")}` : fixed;
 }
 function profilesSocketPath(home = DEFAULT_HOME) {
   const fixed = socketPathFor("chrome-profiles", home);
-  return process.platform === "win32" ? `${fixed}-${crypto2.randomBytes(8).toString("hex")}` : fixed;
+  return process.platform === "win32" ? `${fixed}-${crypto3.randomBytes(8).toString("hex")}` : fixed;
 }
 async function ensureSocketsDir(home = DEFAULT_HOME) {
   if (process.platform === "win32") return;
@@ -32399,7 +32516,7 @@ function shouldExit(s) {
 
 // src/standalone/lock.ts
 import { execFileSync } from "child_process";
-import * as crypto3 from "crypto";
+import * as crypto4 from "crypto";
 import * as fs5 from "fs";
 import * as http from "http";
 import * as os2 from "os";
@@ -32471,7 +32588,7 @@ function removeIfOurs(file, pid = process.pid) {
   }
 }
 function claimStale(file, raw, pid) {
-  const claimed = `${file}.${pid}.${crypto3.randomBytes(4).toString("hex")}.stale`;
+  const claimed = `${file}.${pid}.${crypto4.randomBytes(4).toString("hex")}.stale`;
   try {
     fs5.renameSync(file, claimed);
   } catch {
@@ -32840,7 +32957,7 @@ function profileFolderFromPath(p) {
 }
 
 // src/standalone/placement.ts
-import * as crypto4 from "crypto";
+import * as crypto5 from "crypto";
 var PLACEMENT_TIMEOUT_MS = 5e3;
 var PLACEMENT_ANSWER_MS = 1e3;
 function placementScript(nonce, background = false, mac = process.platform === "darwin") {
@@ -32919,7 +33036,7 @@ var PlacementClaims = class {
   }
 };
 async function runPlacement(mux, claims, anchorTargetId, o) {
-  const nonce = `bbm-${crypto4.randomBytes(8).toString("hex")}`;
+  const nonce = `bbm-${crypto5.randomBytes(8).toString("hex")}`;
   let settle = () => void 0;
   const found = new Promise((resolve3) => {
     settle = resolve3;
@@ -34347,10 +34464,10 @@ async function runProfilesHelper(home, foreground) {
   });
   host.onTabChanged((tab) => cdp.notifyBrowserTabState(tab));
   host.onDisconnected(() => {
-    const stillRunning = chromeRunning(userDataDir, process.platform);
-    memory.dropped(stillRunning);
+    const stillRunning2 = chromeRunning(userDataDir, process.platform);
+    memory.dropped(stillRunning2);
     connected = null;
-    say(`[profiles] the connection to Chrome dropped${stillRunning ? " (Chrome is still running: its numbered tabs keep their numbers)" : ""}`);
+    say(`[profiles] the connection to Chrome dropped${stillRunning2 ? " (Chrome is still running: its numbered tabs keep their numbers)" : ""}`);
   });
   const idleDisconnect = () => {
     const waiting = memory.idle(host.browserKey, cdp.snapshotOwned(), numberedTabs());
