@@ -6,6 +6,8 @@ A browser bridge for AI agents over MCP. Agents (Claude Code, Codex, Claude Desk
 - **A standalone Chrome or Edge window** that the bridge opens itself, with a saved login profile, for any MCP app without VS Code.
 - **Your own Chrome profile for a client**, already signed in to that client's accounts, with each session locked to its profile.
 
+> **Early version (0.1.0).** It is developed and used on Windows. Not tried by hand yet: macOS and Linux, and the newest fixes (screenshot positions, clicking by `nodeId`) in an everyday signed-in Chrome profile or in VS Code's browser; those passed in separate test browsers. It is not on npm or the VS Code Marketplace yet, so install the Claude Code plugin or build it from this repo.
+
 ## How it works
 
 ```
@@ -38,7 +40,9 @@ It needs Node.js 22 or newer, and Chrome or Edge. The [plugin's README](plugin/R
 
 ## Quick start: any agent, with npm
 
-The MCP server is on npm as [`@malharnd/browser-bridge-mcp`](https://www.npmjs.com/package/@malharnd/browser-bridge-mcp). It has no dependencies, needs Node.js 22 or newer, and every app starts it with `npx`, so there is nothing to install ahead and no VS Code needed.
+> **Not on npm yet.** Until it is, do not run the `npx -y @malharnd/browser-bridge-mcp` commands in this README: a package under that name would not be this one. Clone the repo, run `npm ci` and `npm run npm:pack`, and use `npx -y --package <path to the .tgz in build/> browser-bridge-mcp` in their place.
+
+The MCP server will be on npm as `@malharnd/browser-bridge-mcp`. It has no dependencies, needs Node.js 22 or newer, and every app starts it with `npx`, so there is nothing to install ahead and no VS Code needed.
 
 **1. Add it to your agent.** The command is the same everywhere: `npx -y @malharnd/browser-bridge-mcp`.
 
@@ -90,8 +94,6 @@ With only this, an agent gets a Chrome or Edge window of its own ([details](#use
 3. Keep that profile's window open with a normal web page in it, and click **Allow** when Chrome asks the first time.
 
 [Use your own Chrome profiles](#use-your-own-chrome-profiles) has the details. `npx -y @malharnd/browser-bridge-mcp --help` lists the options, and `--chrome-profiles --stop` disconnects from your Chrome.
-
-**Before a version is on npm**, take the `.tgz` from a GitHub release (or build it with `npm run npm:pack`, which writes it to `build/`) and use `npx -y --package <path to the .tgz> browser-bridge-mcp` as the command.
 
 ## VS Code extension
 
