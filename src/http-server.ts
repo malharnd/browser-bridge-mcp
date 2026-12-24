@@ -9,7 +9,7 @@ import { PROFILE_HEADER, decodeProfileHeader } from './chrome-profiles/header';
 import { allowsAllExistingTabs, enforceTabAccess as runEnforceTabAccess } from './sharing';
 import { cssClip, imageInfo, ImageInfo, PageView } from './capture';
 import { CONSOLE_GROUPS, CONSOLE_LEVELS, ConsoleGroup, ConsoleLevel, consoleAtLevel, filterNetwork, groupConsole } from './log-filters';
-import { centreOf, whatIsAt } from './page-scripts';
+import { centreOf, outsideView, whatIsAt } from './page-scripts';
 import { decodePng, pixelAt } from './png';
 import { leaseBusyError } from './clients';
 import { clampSteps, interpolate, keyDefinition, modifiersBitmask, SUPPORTED_KEY_NAMES, type Point } from './input';
@@ -844,13 +844,6 @@ export class BridgeServer {
 		};
 	}
 
-	/**
-	 * Middleware for calls that should answer quickly. If one has not answered
-	 * after STALL_CHECK_MS and Chrome has stopped drawing its tab (minimized,
-	 * background, covered), answer now with why, instead of letting it wait out
-	 * the CDP timeout. Later writes by the handler are dropped. A call to a tab
-	 * that is showing, or one the bridge cannot ask about, keeps waiting.
-	 */
 	/** What is on top at a viewport point ({@link whatIsAt}); nothing when the page cannot say. */
 	private async elementAt(tab: CDPTab, x: number, y: number): Promise<{ at?: string; inside?: string; text?: string }> {
 		try {
@@ -859,6 +852,14 @@ export class BridgeServer {
 		} catch {
 			return {};
 		}
+	}
+
+	/** Why input at a viewport point would reach nothing, when it lies outside the visible page. Undefined when it is inside, or the page cannot say. */
+	private async outsideError(tab: CDPTab, { x, y }: Point): Promise<string | undefined> {
+		const r = await tab.send('Runtime.evaluate', { expression: outsideView(x, y), returnByValue: true }).catch(() => undefined) as { result?: { value?: unknown } } | undefined;
+		const size = r?.result?.value;
+		if (!Array.isArray(size)) return undefined;
+		return `(${Math.round(x)}, ${Math.round(y)}) is outside the visible part of the page (${size[0]}×${size[1]} CSS px), so there is nothing there to reach and no input was sent. Scroll it into view, or take a new screenshot and read the position from that.`;
 	}
 
 	/** The document each tab had when its last snapshot was taken: a nodeId means nothing in another one. */
@@ -986,6 +987,13 @@ export class BridgeServer {
 	/** STALL_CHECK_MS; tests shorten it. */
 	stallCheckMs = STALL_CHECK_MS;
 
+	/**
+	 * Middleware for calls that should answer quickly. If one has not answered
+	 * after STALL_CHECK_MS and Chrome has stopped drawing its tab (minimized,
+	 * background, covered), answer now with why, instead of letting it wait out
+	 * the CDP timeout. Later writes by the handler are dropped. A call to a tab
+	 * that is showing, or one the bridge cannot ask about, keeps waiting.
+	 */
 	private stallGuard(): express.RequestHandler {
 		return (req, res, next) => {
 			const { tab } = this.resolveTab(req);
@@ -1552,6 +1560,8 @@ export class BridgeServer {
 				if ('error' in at) { res.json({ ok: false, error: at.error }); return; }
 				const { x, y } = at;
 				await this.settle(tab);
+				const outside = await this.outsideError(tab, at);
+				if (outside) { res.json({ ok: false, error: outside }); return; }
 				// Say what is there, so a click on the wrong thing shows. A frame from
 				// another site is its <iframe>, which tells the caller the input went in.
 				const under = await this.elementAt(tab, x, y);
@@ -1606,6 +1616,8 @@ export class BridgeServer {
 				if ('error' in at) { res.json({ ok: false, error: at.error }); return; }
 				const { x, y } = at;
 				await this.settle(tab);
+				const outside = await this.outsideError(tab, at);
+				if (outside) { res.json({ ok: false, error: outside }); return; }
 				await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
 				const under = await this.elementAt(tab, x, y);
 				res.json({ ok: true, data: { hovered: true, x, y, covered: at.covered === true, ...under } });
@@ -1651,6 +1663,9 @@ export class BridgeServer {
 				}
 
 				await this.settle(tab);
+				// Only where it starts: a held mouse can be dragged past the edge.
+				const outside = await this.outsideError(tab, fromPoint);
+				if (outside) { res.json({ ok: false, error: outside }); return; }
 
 				// Same reason as /click: under touch emulation only touch input
 				// can be released, so drag with a finger. If a move fails
@@ -1830,6 +1845,8 @@ export class BridgeServer {
 					// A real wheel turn at the point scrolls whatever is under it,
 					// a frame from another site included, which no script here can reach.
 					await this.settle(resolved.tab);
+					const outside = await this.outsideError(resolved.tab, point);
+					if (outside) { res.json({ ok: false, error: outside }); return; }
 					await resolved.tab.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: point.x, y: point.y, deltaX, deltaY, modifiers });
 					const under = await this.elementAt(resolved.tab, point.x, point.y);
 					res.json({ ok: true, data: { wheel: true, x: point.x, y: point.y, ...under, note: 'Sent as a mouse wheel turn at that point: it scrolls whatever is under it. The bridge cannot read the position back from there, so check with a screenshot.' } });

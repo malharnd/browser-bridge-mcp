@@ -21,6 +21,18 @@ const HELPERS = `
 	const tag = n => n.tagName.toLowerCase() + (n.id ? '#' + n.id : '');`;
 
 /**
+ * The visible size, `[width, height]`, when a viewport point lies outside it and
+ * nothing is there; null otherwise. Input sent there reaches nothing.
+ */
+export function outsideView(x: number, y: number): string {
+	return `(() => {
+		const x = ${Number(x)}, y = ${Number(y)}, v = window.visualViewport;
+		const w = Math.max(innerWidth, v ? v.width : 0), h = Math.max(innerHeight, v ? v.height : 0);
+		return (x < 0 || y < 0 || x >= w || y >= h) && !document.elementFromPoint(x, y) ? [Math.floor(w), Math.floor(h)] : null;
+	})()`;
+}
+
+/**
  * What is on top at a viewport point: `{ at, inside?, text? }`. `inside` is the
  * control around it, when `at` is only a part of one (an icon in a button), and
  * `text` what that control is called. A field gives its label, never its value.

@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A privacy policy, a security contact, and the licenses of the bundled packages**, in `PRIVACY.md`, `SECURITY.md` and `THIRD-PARTY-NOTICES.txt`.
 - **`npm run vsix` builds the installable `.vsix`**, with `@vscode/vsce` pinned as a dev dependency, so a build does not depend on whatever vsce version is newest.
 
+- **A point outside the visible page is refused.** `browser_click`, `browser_hover`, `browser_scroll` with `x` and `y`, and the start of a `browser_drag` say so and give the page's visible size. A click there used to answer `clicked: true` although it reached nothing.
 - **Act on what a snapshot lists.** `browser_click`, `browser_hover`, `browser_type`, `browser_press_key` and `browser_drag` take the `nodeId` of a `browser_snapshot` node, for an element with no selector of its own or inside a shadow root. A `nodeId` from a page that has since been replaced is refused, never matched to something else.
 - **A click says what it landed on.** `browser_click`, `browser_hover` and a wheel turn give the element, the control around it and its text, so a click on the wrong button shows at once.
 - **Find the one failure in a busy log.** `browser_network` filters by `failed`, `status`, `type` and `method`, and says why a request got no answer. `browser_console` filters by `level` and merges repeats, with a count.

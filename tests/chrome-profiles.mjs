@@ -115,7 +115,7 @@ function cdpClient(url) {
 
 /** A page to aim at: marks and buttons at known places, two buttons with one name, one under another element, one in a shadow root, and some console and network traffic. */
 const MARKS = `<!doctype html><title>Marks</title><style>body{margin:0;width:2000px;height:3000px}body>*{position:absolute}.m{width:20px;height:20px}</style>
-	<div class="m" style="left:600px;top:200px;background:#f00"></div><div class="m" style="left:1900px;top:2900px;background:#00f"></div>
+	<div class="m" style="left:400px;top:200px;background:#f00"></div><div class="m" style="left:1900px;top:2900px;background:#00f"></div>
 	<button style="left:460px;top:20px;width:100px;height:30px" onclick="hits.push('open')"><span>Open</span> preview</button>
 	<button style="left:564px;top:20px;width:130px;height:30px" onclick="hits.push('stop')">Stop live preview</button>
 	<button style="left:20px;top:100px" onclick="hits.push('row1')">Edit</button><button style="left:20px;top:140px" onclick="hits.push('row2')">Edit</button>
@@ -1448,26 +1448,38 @@ async function launchProfileChrome(label, { zoom, scale } = {}) {
 			await sleep(700);
 			const inner = await page('[innerWidth, innerHeight]');
 			const seen = await shoot();
-			eq('screenshot: as many pixels as the page has CSS px, and the mark where the page has it', [seen.size, near(seen.red, [610, 210]), seen.info?.scale, seen.info?.cssWidth], [inner, true, 1, inner[0]]);
+			eq('screenshot: as many pixels as the page has CSS px, and the mark where the page has it', [seen.size, near(seen.red, [410, 210]), seen.info?.scale, seen.info?.cssWidth], [inner, true, 1, inner[0]]);
 			const device = await shoot('&scale=device');
-			eq('scale=device: every pixel of the display, and the ratio with it', [device.size[0] > inner[0] * 1.6, near(device.red.map(v => v / device.info.scale), [610, 210])], [true, true]);
+			eq('scale=device: every pixel of the display, and the ratio with it', [device.size[0] > inner[0] * 1.6, near(device.red.map(v => v / device.info.scale), [410, 210])], [true, true]);
 			const whole = await shoot('&fullPage=true');
-			eq('fullPage: the whole page, not cut off by the zoom', [near(whole.size, [2000, 3000], 2), near(whole.red, [610, 210], 2), near(whole.blue, [1910, 2910], 2.5), whole.info?.scrollY], [true, true, true, 0]);
+			eq('fullPage: the whole page, not cut off by the zoom', [near(whole.size, [2000, 3000], 2), near(whole.red, [410, 210], 2), near(whole.blue, [1910, 2910], 2.5), whole.info?.scrollY], [true, true, true, 0]);
 			await page('scrollTo(0, 100)');
 			await sleep(200);
-			eq('scrolled: positions are the viewport\'s', near((await shoot()).red, [610, 110]), true);
+			eq('scrolled: positions are the viewport\'s', near((await shoot()).red, [410, 110]), true);
 			await page('scrollTo(0, 0)');
 			const slice = await call('GET', `/screenshot-slice?tabId=${tab.tabId}&slice=0`);
 			eq('a slice is sized the same way', slice.data?.image ? [Buffer.from(slice.data.image, 'base64').readUInt32BE(16), slice.data.scale] : slice, [inner[0], 1]);
-			const colour = await call('POST', '/pixel', { tabId: tab.tabId, points: [{ x: 610, y: 210 }] });
+			const colour = await call('POST', '/pixel', { tabId: tab.tabId, points: [{ x: 410, y: 210 }] });
 			eq('pixel: the colour at that place on the page', [colour.data?.samples?.[0]?.r > 190, colour.data?.samples?.[0]?.g < 70], [true, true]);
 
 			// What was hit.
 			const hits = async () => page('hits.splice(0)');
 			const spot = await call('POST', '/click', { tabId: tab.tabId, x: 480, y: 35 });
 			eq('a click at a point says what it hit: the element, the control around it, its text', [spot.data?.at, spot.data?.inside, spot.data?.text, await hits()], ['span', 'button', 'Open preview', ['open']]);
-			const wrong = await call('POST', '/click', { tabId: tab.tabId, x: 640, y: 35 });
+			const wrong = await call('POST', '/click', { tabId: tab.tabId, x: 580, y: 35 });
 			eq('so hitting the wrong one shows', [wrong.data?.at, wrong.data?.text, await hits()], ['button', 'Stop live preview', ['stop']]);
+			const off = { x: inner[0] + 20, y: 35 };
+			const missed = [
+				await call('POST', '/click', { tabId: tab.tabId, ...off }),
+				await call('POST', '/hover', { tabId: tab.tabId, ...off }),
+				await call('POST', '/scroll', { tabId: tab.tabId, ...off, deltaY: 100 }),
+				await call('POST', '/drag', { tabId: tab.tabId, from: off, to: { x: 40, y: 300 } }),
+				await call('POST', '/click', { tabId: tab.tabId, x: 40, y: -5 }),
+			];
+			eq('a point outside the visible page is refused, with its size: click, hover, wheel, where a drag starts, above the top',
+				[missed.map(r => r.ok === false && r.error.includes(`outside the visible part of the page (${inner.join('×')} CSS px)`)), await hits(), await page('scrollY')], [[true, true, true, true, true], [], 0]);
+			const past = await call('POST', '/drag', { tabId: tab.tabId, from: { x: 40, y: 300 }, to: off });
+			eq('a drag may still end past the edge', [past.ok, past.data?.dragged], [true, true]);
 			const covered = await call('POST', '/click', { tabId: tab.tabId, selector: '#under' });
 			eq('a click on a covered element says what got it instead', [covered.data?.covered, covered.data?.at, covered.data?.text], [true, 'div#over', 'Cookie notice']);
 			const shadow = await call('POST', '/hover', { tabId: tab.tabId, x: 40, y: 270 });
